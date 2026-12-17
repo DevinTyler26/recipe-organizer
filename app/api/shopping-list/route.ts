@@ -169,10 +169,18 @@ export async function POST(request: Request) {
   const existingOrders = uniqueLabels.length
     ? await prisma.shoppingListEntry.findMany({
         where: { ownerId: targetOwnerId, normalizedLabel: { in: uniqueLabels } },
-        select: { normalizedLabel: true, sortOrder: true },
+        select: { normalizedLabel: true, sortOrder: true, crossedOffAt: true },
         orderBy: { sortOrder: "asc" },
       })
     : [];
+
+  const checkedOffLabels = Array.from(
+    new Set(
+      existingOrders
+        .filter((entry) => entry.crossedOffAt !== null)
+        .map((entry) => entry.normalizedLabel)
+    )
+  );
 
   const orderAssignments = new Map<string, number>();
   existingOrders.forEach((entry) => {
@@ -218,16 +226,30 @@ export async function POST(request: Request) {
 
   try {
     if (uniqueLabels.length) {
-      await prisma.$transaction([
+      const mutations = [];
+      if (checkedOffLabels.length) {
+        mutations.push(
+          prisma.shoppingListEntry.deleteMany({
+            where: {
+              ownerId: targetOwnerId,
+              normalizedLabel: { in: checkedOffLabels },
+            },
+          })
+        );
+      }
+      mutations.push(
         prisma.shoppingListEntry.updateMany({
           where: {
             ownerId: targetOwnerId,
             normalizedLabel: { in: uniqueLabels },
           },
           data: { crossedOffAt: null, updatedById: user.id },
-        }),
-        prisma.shoppingListEntry.createMany({ data: entriesToCreate }),
-      ]);
+        })
+      );
+      mutations.push(
+        prisma.shoppingListEntry.createMany({ data: entriesToCreate })
+      );
+      await prisma.$transaction(mutations);
     } else {
       await prisma.shoppingListEntry.createMany({ data: entriesToCreate });
     }

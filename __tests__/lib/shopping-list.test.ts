@@ -2,7 +2,9 @@
 
 import {
   collectSourceTitles,
+  convertQuantitySummary,
   formatQuantity,
+  getConvertibleMeasureOptions,
   getMeasureDisplay,
   normalizeMeasureText,
   parseIngredient,
@@ -43,6 +45,16 @@ describe("parseIngredient", () => {
       measureText: "",
     });
   });
+
+  it("parses fluid ounces as a volume unit", () => {
+    expect(parseIngredient("8 fl oz milk")).toEqual(
+      expect.objectContaining({
+        label: "Milk",
+        amountValue: 8,
+        measureText: "fluid ounce",
+      })
+    );
+  });
 });
 
 describe("summarizeEntries", () => {
@@ -55,6 +67,120 @@ describe("summarizeEntries", () => {
     expect(summarizeEntries(entries)).toBe("3 cups");
   });
 
+  it("converts compatible volume measures into the first unit", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({
+        amountValue: 0.25,
+        measureText: "cup",
+        quantityText: "1/4 cup",
+      }),
+      buildEntry({
+        amountValue: 0.5,
+        measureText: "cup",
+        quantityText: "1/2 cup",
+      }),
+      buildEntry({
+        amountValue: 1,
+        measureText: "tablespoon",
+        quantityText: "1 tbsp",
+      }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("13/16 cup");
+  });
+
+  it("converts compatible measures when an As listed entry is present", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ quantityText: "As listed" }),
+      buildEntry({ amountValue: 0.25, measureText: "cup", quantityText: "1/4 cup" }),
+      buildEntry({ amountValue: 0.5, measureText: "cup", quantityText: "1/2 cup" }),
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("As listed + 13/16 cup");
+  });
+
+  it("uses larger familiar volume units and keeps a smaller remainder", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 10, measureText: "cup", quantityText: "10 cups" }),
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("10 cups + 1 tablespoon");
+  });
+
+  it("expresses a tablespoon total as a practical cup fraction", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 4, measureText: "tablespoon", quantityText: "4 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1/4 cup");
+  });
+
+  it("converts fluid ounces with other volume units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 1, measureText: "fluid ounce", quantityText: "1 fl oz" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 1 fl oz");
+  });
+
+  it("keeps fluid ounces separate from spoon measures", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+      buildEntry({ amountValue: 1, measureText: "fluid ounce", quantityText: "1 fl oz" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 tbsp + 1 fl oz");
+  });
+
+  it("does not use fluid ounces as an intermediate spoon measure", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 3, measureText: "tablespoon", quantityText: "3 tbsp" }),
+      buildEntry({ amountValue: 1.5, measureText: "teaspoon", quantityText: "1 1/2 tsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 3 tablespoons + 1.5 teaspoons");
+  });
+
+  it("keeps metric volume amounts in metric units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "liter", quantityText: "1 liter" }),
+      buildEntry({ amountValue: 250, measureText: "milliliter", quantityText: "250 ml" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 liter + 250 milliliters");
+  });
+
+  it("keeps metric weight amounts in metric units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 500, measureText: "gram", quantityText: "500 g" }),
+      buildEntry({ amountValue: 600, measureText: "gram", quantityText: "600 g" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 kilogram + 100 grams");
+  });
+
+  it("keeps metric and US weight entries separate", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "ounce", quantityText: "1 oz" }),
+      buildEntry({ amountValue: 100, measureText: "gram", quantityText: "100 g" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 oz + 100 g");
+  });
+
+  it("keeps metric and US volume entries separate", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 250, measureText: "milliliter", quantityText: "250 ml" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 250 ml");
+  });
+
   it("falls back to concatenating quantity text for mixed entries", () => {
     const entries: QuantityEntry[] = [
       buildEntry({ quantityText: "As listed" }),
@@ -62,6 +188,26 @@ describe("summarizeEntries", () => {
     ];
 
     expect(summarizeEntries(entries)).toBe("As listed + 1/2 cup");
+  });
+});
+
+describe("quantity conversion", () => {
+  it("offers matching weight units and converts only when requested", () => {
+    const options = getConvertibleMeasureOptions("100 g + 1 lb");
+    expect(options.map((option) => option.value)).toContain("gram");
+    expect(options.map((option) => option.value)).toContain("pound");
+    expect(convertQuantitySummary("100 g + 1 lb", "gram")).toBe("553.59 grams");
+  });
+
+  it("offers matching volume units and converts spoon amounts to cups", () => {
+    const options = getConvertibleMeasureOptions("1 cup + 1 tablespoon");
+    expect(options.map((option) => option.value)).toContain("fluid ounce");
+    expect(convertQuantitySummary("1 cup + 1 tablespoon", "cup")).toBe("1.06 cups");
+  });
+
+  it("does not offer conversion for unmeasured quantities", () => {
+    expect(getConvertibleMeasureOptions("As listed + 2")).toEqual([]);
+    expect(convertQuantitySummary("As listed + 2", "gram")).toBeNull();
   });
 });
 
@@ -83,6 +229,7 @@ describe("normalizeMeasureText", () => {
     expect(normalizeMeasureText("Tablespoons")).toBe("tablespoon");
     expect(normalizeMeasureText("TBSP")).toBe("tablespoon");
     expect(normalizeMeasureText("ml")).toBe("milliliter");
+    expect(normalizeMeasureText("fl oz")).toBe("fluid ounce");
   });
 });
 

@@ -59,6 +59,10 @@ type ShoppingListContextValue = {
     quantityText: string,
     ownerId?: string
   ) => Promise<void>;
+  highlightedQuantityKeys: string[];
+  clearQuantityHighlights: (keys: string[]) => void;
+  highlightedItemKeys: string[];
+  clearItemHighlights: (keys: string[]) => void;
   totalItems: number;
   isSyncing: boolean;
   isRemote: boolean;
@@ -77,6 +81,8 @@ type AddItemsResult = {
   addedCount: number;
   skippedLabels: string[];
   skippedIngredients: SkippedIngredient[];
+  alreadyListedLabels: string[];
+  restoredLabels: string[];
 };
 
 type SkippedIngredient = {
@@ -228,6 +234,46 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   const [localStore, setLocalStore] = useState<ShoppingListState>(() =>
     readStoredState()
   );
+  const [highlightedQuantityKeys, setHighlightedQuantityKeys] = useState<
+    string[]
+  >([]);
+  const [highlightedItemKeys, setHighlightedItemKeys] = useState<string[]>([]);
+  const queueQuantityHighlights = useCallback(
+    (ownerId: string, keys: string[]) => {
+      if (!keys.length) {
+        return;
+      }
+      const scopedKeys = keys.map((key) => `${ownerId}::${key}`);
+      setHighlightedQuantityKeys((current) =>
+        Array.from(new Set([...current, ...scopedKeys]))
+      );
+    },
+    []
+  );
+  const clearQuantityHighlights = useCallback((keys: string[]) => {
+    const toClear = new Set(keys);
+    setHighlightedQuantityKeys((current) =>
+      current.filter((key) => !toClear.has(key))
+    );
+  }, []);
+  const queueItemHighlights = useCallback(
+    (ownerId: string, labels: string[]) => {
+      if (!labels.length) return;
+      const scopedKeys = labels.map(
+        (label) => `${ownerId}::${normalizeLabel(label)}`
+      );
+      setHighlightedItemKeys((current) =>
+        Array.from(new Set([...current, ...scopedKeys]))
+      );
+    },
+    []
+  );
+  const clearItemHighlights = useCallback((keys: string[]) => {
+    const toClear = new Set(keys);
+    setHighlightedItemKeys((current) =>
+      current.filter((key) => !toClear.has(key))
+    );
+  }, []);
   const [localListLabel, setLocalListLabel] = useState(() => {
     if (typeof window === "undefined") {
       return LOCAL_LIST_LABEL;
@@ -1220,9 +1266,20 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           addedCount: 0,
           skippedLabels: [],
           skippedIngredients: [],
+          alreadyListedLabels: [],
+          restoredLabels: [],
         };
       }
       if (!isAuthenticated) {
+        const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+          localStore,
+          ingredients
+        );
+        queueItemHighlights(LOCAL_OWNER_ID, alreadyListedLabels);
+        queueQuantityHighlights(
+          LOCAL_OWNER_ID,
+          findNumericQuantityChangeKeys(localStore, ingredients)
+        );
         setLocalStore((current) =>
           addIngredientsToState(current, ingredients, options?.position)
         );
@@ -1230,6 +1287,8 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           addedCount: ingredients.length,
           skippedLabels: [],
           skippedIngredients: [],
+          alreadyListedLabels,
+          restoredLabels,
         };
       }
 
@@ -1240,10 +1299,21 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           addedCount: 0,
           skippedLabels: [],
           skippedIngredients: [],
+          alreadyListedLabels: [],
+          restoredLabels: [],
         };
       }
 
       if (targetOwnerId === LOCAL_OWNER_ID) {
+        const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+          localStore,
+          ingredients
+        );
+        queueItemHighlights(targetOwnerId, alreadyListedLabels);
+        queueQuantityHighlights(
+          targetOwnerId,
+          findNumericQuantityChangeKeys(localStore, ingredients)
+        );
         setLocalStore((current) =>
           addIngredientsToState(current, ingredients, options?.position)
         );
@@ -1251,6 +1321,8 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           addedCount: ingredients.length,
           skippedLabels: [],
           skippedIngredients: [],
+          alreadyListedLabels,
+          restoredLabels,
         };
       }
 
@@ -1258,11 +1330,24 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         ? { filtered: ingredients, skipped: [] }
         : filterIngredientsAgainstPantry(ingredients, targetOwnerId);
       const skippedLabels = skipped.map((entry) => entry.label);
+      const existingState =
+        remoteLists.find((list) => list.ownerId === targetOwnerId)?.state ?? {};
+      const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+        existingState,
+        filtered
+      );
+      queueItemHighlights(targetOwnerId, alreadyListedLabels);
+      queueQuantityHighlights(
+        targetOwnerId,
+        findNumericQuantityChangeKeys(existingState, filtered)
+      );
       if (!filtered.length) {
         return {
           addedCount: 0,
           skippedLabels,
           skippedIngredients: skipped,
+          alreadyListedLabels: [],
+          restoredLabels: [],
         };
       }
 
@@ -1282,6 +1367,8 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           addedCount: filtered.length,
           skippedLabels,
           skippedIngredients: skipped,
+          alreadyListedLabels,
+          restoredLabels,
         };
       }
 
@@ -1299,6 +1386,8 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         addedCount: filtered.length,
         skippedLabels,
         skippedIngredients: skipped,
+        alreadyListedLabels,
+        restoredLabels,
       };
     },
     [
@@ -1306,7 +1395,11 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       filterIngredientsAgainstPantry,
       isAuthenticated,
       isClientOnline,
+      localStore,
+      queueItemHighlights,
+      queueQuantityHighlights,
       queueOfflineMutation,
+      remoteLists,
       resolveOwnerId,
       runRemoteMutation,
       setLocalStore,
@@ -1844,17 +1937,11 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       ownerLabel: list.ownerLabel,
       ownerDisplayName: list.ownerDisplayName,
       isSelf: list.isSelf,
-      totalItems: Object.values(list.state).reduce(
-        (sum, record) => sum + record.entries.length,
-        0
-      ),
+      totalItems: Object.keys(list.state).length,
     }));
   }, [resolvedLists]);
 
-  const totalItems = useMemo(
-    () => items.reduce((sum, entry) => sum + entry.occurrences, 0),
-    [items]
-  );
+  const totalItems = items.length;
 
   const selectList = useCallback(
     (ownerId: string) => {
@@ -1949,6 +2036,10 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       setCrossedOff,
       getEntriesForItem,
       updateQuantity: updateItemQuantity,
+      highlightedQuantityKeys,
+      clearQuantityHighlights,
+      highlightedItemKeys,
+      clearItemHighlights,
       totalItems,
       isSyncing,
       isRemote,
@@ -1975,6 +2066,10 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       setCrossedOff,
       getEntriesForItem,
       updateItemQuantity,
+      highlightedQuantityKeys,
+      clearQuantityHighlights,
+      highlightedItemKeys,
+      clearItemHighlights,
       totalItems,
       isSyncing,
       isRemote,
@@ -2007,6 +2102,73 @@ export function useShoppingList() {
   return context;
 }
 
+function findAddNoticeLabels(
+  state: ShoppingListState,
+  ingredients: IncomingIngredient[]
+) {
+  const alreadyListedLabels = new Set<string>();
+  const restoredLabels = new Set<string>();
+  ingredients.forEach(({ value }) => {
+    const parsed = parseIngredient(value);
+    const key = parsed.normalizedLabel || normalizeLabel(parsed.label);
+    if (!key) {
+      return;
+    }
+
+    const existing = state[key];
+    if (!existing) {
+      return;
+    }
+    if (existing.crossedOffAt != null) {
+      restoredLabels.add(existing.label);
+      return;
+    }
+
+    if (
+      parsed.amountValue !== null ||
+      parsed.quantityText.trim() ||
+      normalizeMeasureText(parsed.measureText)
+    ) {
+      return;
+    }
+    const hasAsListedEntry = existing?.entries.some((entry) => {
+      const quantity = entry.quantityText.trim().toLowerCase();
+      return (
+        entry.amountValue === null &&
+        !normalizeMeasureText(entry.measureText) &&
+        (!quantity || quantity === "as listed")
+      );
+    });
+    if (existing && hasAsListedEntry) {
+      alreadyListedLabels.add(existing.label);
+    }
+  });
+  return {
+    alreadyListedLabels: Array.from(alreadyListedLabels),
+    restoredLabels: Array.from(restoredLabels),
+  };
+}
+
+function findNumericQuantityChangeKeys(
+  state: ShoppingListState,
+  ingredients: IncomingIngredient[]
+) {
+  const keys = new Set<string>();
+  ingredients.forEach(({ value }) => {
+    const parsed = parseIngredient(value);
+    const key = parsed.normalizedLabel || normalizeLabel(parsed.label);
+    if (
+      key &&
+      parsed.amountValue !== null &&
+      state[key] &&
+      state[key].crossedOffAt == null
+    ) {
+      keys.add(key);
+    }
+  });
+  return Array.from(keys);
+}
+
 function addIngredientsToState(
   state: ShoppingListState,
   ingredients: IncomingIngredient[],
@@ -2034,10 +2196,14 @@ function addIngredientsToState(
     };
     const existing = next[key];
     if (existing) {
+      const entries =
+        existing.crossedOffAt != null
+          ? [entry]
+          : [...existing.entries, entry];
       next[key] = {
         ...existing,
         label: parsed.label,
-        entries: [...existing.entries, entry],
+        entries,
         order: existing.order,
         crossedOffAt: null,
       };
