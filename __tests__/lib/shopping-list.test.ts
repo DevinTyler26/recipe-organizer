@@ -1,11 +1,14 @@
 /// <reference types="jest" />
 
 import {
+  addIngredientsToState,
+  setCrossedOffFlag,
   collectSourceTitles,
   convertQuantitySummary,
   formatQuantity,
   getConvertibleMeasureOptions,
   getMeasureDisplay,
+  normalizeLabel,
   normalizeMeasureText,
   parseIngredient,
   summarizeEntries,
@@ -44,6 +47,36 @@ describe("parseIngredient", () => {
       amountValue: null,
       measureText: "",
     });
+  });
+
+  it.each([
+    ["tbsp rice", "Tbsp Rice"],
+    ["cup noodles", "Cup Noodles"],
+    ["head cheese", "Head Cheese"],
+    ["pound cake", "Pound Cake"],
+    ["fl oz milk", "Fl Oz Milk"],
+  ])("does not infer a quantity from %s", (input, label) => {
+    expect(parseIngredient(input)).toEqual(expect.objectContaining({
+      label, quantityText: "", amountValue: null, measureText: "",
+    }));
+  });
+
+  it("still parses an explicitly numbered measure", () => {
+    expect(parseIngredient("1 tbsp rice")).toEqual(expect.objectContaining({
+      label: "Rice", quantityText: "1 tbsp", amountValue: 1, measureText: "tablespoon",
+    }));
+  });
+
+  it("keeps unmeasured ingredients and standalone unit words as listed", () => {
+    expect(parseIngredient("rice")).toEqual(expect.objectContaining({
+      label: "Rice", quantityText: "", amountValue: null, measureText: "",
+    }));
+    expect(parseIngredient("cup")).toEqual(expect.objectContaining({
+      label: "Cup", quantityText: "", amountValue: null, measureText: "",
+    }));
+    expect(parseIngredient("tbsp of")).toEqual(expect.objectContaining({
+      amountValue: null, measureText: "",
+    }));
   });
 
   it("parses fluid ounces as a volume unit", () => {
@@ -251,5 +284,49 @@ describe("formatQuantity", () => {
 
   it("omits measure text when missing", () => {
     expect(formatQuantity(3, "")).toBe("3");
+  });
+});
+
+describe("saved shopping list keys", () => {
+  it.each(["Pound Cake", "Head Cheese", "5 Spice", "Cup Noodles"])(
+    "preserves the complete name when normalizing %s",
+    (label) => {
+      const key = normalizeLabel(label);
+      expect(normalizeLabel(key)).toBe(key);
+      expect(key).toBe(label.toLowerCase().replace(/noodles$/, "noodle"));
+    }
+  );
+});
+
+describe("shopping list placement", () => {
+  const makeId = () => "test-entry";
+  const initial = () => {
+    const state = addIngredientsToState({}, [{ value: "1 cup rice" }], makeId);
+    return addIngredientsToState(state, [{ value: "2 carrots" }], makeId);
+  };
+
+  it("puts new items ahead of existing items and leaves duplicates in place", () => {
+    const state = initial();
+    expect(state.carrot.order).toBeLessThan(state.rice.order);
+    const updated = addIngredientsToState(state, [{ value: "1 cup rice" }], makeId);
+    expect(updated.rice.order).toBe(state.rice.order);
+    expect(updated.rice.entries).toHaveLength(2);
+  });
+
+  it("moves an unchecked item to the top without changing its quantity", () => {
+    const state = setCrossedOffFlag(initial(), "rice", 123);
+    const restored = setCrossedOffFlag(state, "rice", null);
+    expect(restored.rice.order).toBeLessThan(restored.carrot.order);
+    expect(restored.rice.crossedOffAt).toBeNull();
+    expect(restored.rice.entries).toEqual(state.rice.entries);
+  });
+
+  it("moves an item added again from completed to the top with its new quantity", () => {
+    const state = setCrossedOffFlag(initial(), "rice", 123);
+    const restored = addIngredientsToState(state, [{ value: "2 cups rice" }], makeId);
+    expect(restored.rice.order).toBeLessThan(restored.carrot.order);
+    expect(restored.rice.crossedOffAt).toBeNull();
+    expect(restored.rice.entries).toHaveLength(1);
+    expect(restored.rice.entries[0].amountValue).toBe(2);
   });
 });
