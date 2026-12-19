@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
+import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
 import {
   collectSourceTitles,
   IncomingIngredient,
@@ -138,9 +140,9 @@ export async function POST(request: Request) {
   }
 
   const requestedPosition =
-    typeof position === "string" && position.toLowerCase() === "start"
-      ? "start"
-      : "end";
+    typeof position === "string" && position.toLowerCase() === "end"
+      ? "end"
+      : "start";
 
   const parsedEntries = ingredients
     .map((incoming) => incoming as IncomingIngredient)
@@ -174,40 +176,16 @@ export async function POST(request: Request) {
       })
     : [];
 
-  const checkedOffLabels = Array.from(
-    new Set(
-      existingOrders
-        .filter((entry) => entry.crossedOffAt !== null)
-        .map((entry) => entry.normalizedLabel)
-    )
-  );
-
-  const orderAssignments = new Map<string, number>();
-  existingOrders.forEach((entry) => {
-    if (!orderAssignments.has(entry.normalizedLabel)) {
-      orderAssignments.set(entry.normalizedLabel, entry.sortOrder ?? 0);
-    }
-  });
-
-  const orderBounds = await prisma.shoppingListEntry.aggregate({
+  const bounds = await prisma.shoppingListEntry.aggregate({
     where: { ownerId: targetOwnerId },
     _max: { sortOrder: true },
     _min: { sortOrder: true },
   });
-  let appendCursor = orderBounds._max.sortOrder ?? -1;
-  let prependCursor = (orderBounds._min.sortOrder ?? 0) - 1;
-
-  uniqueLabels.forEach((label) => {
-    if (!orderAssignments.has(label)) {
-      if (requestedPosition === "start") {
-        orderAssignments.set(label, prependCursor);
-        prependCursor -= 1;
-      } else {
-        appendCursor += 1;
-        orderAssignments.set(label, appendCursor);
-      }
-    }
-  });
+  const { orders: orderAssignments, completedLabels } = planShoppingListAddOrders(
+    uniqueLabels, existingOrders,
+    { min: bounds._min.sortOrder, max: bounds._max.sortOrder },
+    requestedPosition
+  );
 
   const entriesToCreate = parsedEntries.map(({ parsed, meta }) => ({
     ownerId: targetOwnerId,
@@ -227,12 +205,13 @@ export async function POST(request: Request) {
   try {
     if (uniqueLabels.length) {
       const mutations = [];
-      if (checkedOffLabels.length) {
+      if (completedLabels.size) {
         mutations.push(
           prisma.shoppingListEntry.deleteMany({
             where: {
               ownerId: targetOwnerId,
-              normalizedLabel: { in: checkedOffLabels },
+              normalizedLabel: { in: Array.from(completedLabels) },
+              crossedOffAt: { not: null },
             },
           })
         );
@@ -277,12 +256,10 @@ export async function DELETE(request: Request) {
   if (!hasAccess) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
-  const normalizedLabel = labelParam
-    ? (() => {
-        const parsed = parseIngredient(labelParam);
-        return parsed.normalizedLabel || normalizeLabel(labelParam);
-      })()
-    : null;
+  const normalizedLabel = labelParam === null ? null : normalizeLabel(labelParam);
+  if (labelParam !== null && !normalizedLabel) {
+    return NextResponse.json({ error: "label must not be empty" }, { status: 400 });
+  }
 
   try {
     if (normalizedLabel) {
@@ -439,10 +416,7 @@ export async function PATCH(request: Request) {
     }
 
     const normalizedOrder = order
-      .map((entry) => {
-        const parsed = parseIngredient(entry);
-        return parsed.normalizedLabel || normalizeLabel(entry);
-      })
+      .map((entry) => normalizeLabel(entry))
       .filter((entry) => Boolean(entry)) as string[];
 
     if (!normalizedOrder.length) {
@@ -493,9 +467,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const parsedLabel = parseIngredient(rawLabel);
-  const normalizedLabel =
-    parsedLabel.normalizedLabel || normalizeLabel(rawLabel);
+  const normalizedLabel = normalizeLabel(rawLabel);
   if (!normalizedLabel) {
     return NextResponse.json(
       { error: "Unable to resolve shopping list item" },
@@ -531,10 +503,9 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const result = await prisma.shoppingListEntry.updateMany({
-      where: { ownerId: targetOwnerId, normalizedLabel },
-      data: { crossedOffAt: nextCrossedAt, updatedById: user.id },
-    });
+    const result = await prisma.$transaction((tx) =>
+      updateShoppingListCrossedOff(tx, targetOwnerId, normalizedLabel, nextCrossedAt, user.id)
+    );
     if (result.count === 0) {
       return NextResponse.json({ error: "Item not found" }, { status: 404 });
     }
