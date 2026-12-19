@@ -57,17 +57,16 @@ const withPWA = withPWAInit({
   dest: "public",
   register: true,
   disable: process.env.NODE_ENV === "development",
-  workboxOptions: {
-    skipWaiting: true,
-    clientsClaim: true,
-    importScripts: ["sw-background-sync.js"],
-    runtimeCaching,
-  },
+  skipWaiting: true,
+  clientsClaim: true,
+  importScripts: ["sw-background-sync.js"],
+  runtimeCaching,
 });
 
 const nextConfig: NextConfig = {
   /* config options here */
-  turbopack: {},
+  turbopack: { root: process.cwd() },
+  outputFileTracingRoot: process.cwd(),
 };
 
 export default withPWA(nextConfig);
