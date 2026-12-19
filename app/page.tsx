@@ -17,6 +17,7 @@ import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { AppNav } from "@/components/app-nav";
 import { useToast } from "@/components/toast-provider";
 import { parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
+import { RECIPE_SORT_OPTIONS, sortRecipes, searchRecipes, type RecipeSortMode } from "@/lib/recipe-library";
 import type { CollaboratorSummary } from "@/types/collaboration";
 
 type RecipeOwner = {
@@ -33,6 +34,7 @@ type Recipe = {
   isFavorite: boolean;
   order: number;
   owner: RecipeOwner;
+  createdAt?: string | null;
   updatedAt: string;
   updatedBy: RecipeOwner;
   updatedById: string | null;
@@ -48,6 +50,7 @@ type StoredRecipe = {
   order?: number;
   sortOrder?: number;
   owner?: RecipeOwner;
+  createdAt?: string | null;
   updatedAt?: string;
   updatedBy?: RecipeOwner;
   updatedById?: string | null;
@@ -293,6 +296,8 @@ const normalizeRecipe = (recipe: StoredRecipe): Recipe => {
     isFavorite: Boolean(recipe.isFavorite),
     order: normalizedOrder,
     owner,
+    // Older browser recipes only recorded their last update time.
+    createdAt: recipe.createdAt ?? recipe.updatedAt ?? null,
     updatedAt,
     updatedBy,
     updatedById,
@@ -372,7 +377,8 @@ export default function HomePage() {
   const [libraryFilter, setLibraryFilter] = useState<
     "all" | "favorites" | "mine"
   >("all");
-  const [sortMode, setSortMode] = useState<"default" | "favorites-first">(
+  const [recipeSearch, setRecipeSearch] = useState("");
+  const [sortMode, setSortMode] = useState<RecipeSortMode>(
     "default"
   );
   const [sortPreferenceLoaded, setSortPreferenceLoaded] = useState(false);
@@ -1002,8 +1008,8 @@ export default function HomePage() {
       return;
     }
     const storedSort = window.localStorage.getItem("recipe-library-sort");
-    if (storedSort === "favorites-first") {
-      setSortMode("favorites-first");
+    if (RECIPE_SORT_OPTIONS.some(([value]) => value === storedSort)) {
+      setSortMode(storedSort as RecipeSortMode);
     }
     setSortPreferenceLoaded(true);
   }, []);
@@ -1096,6 +1102,7 @@ export default function HomePage() {
             : currentRecipe.updatedBy ?? currentRecipe.owner ?? null;
           const updatedRecipe: Recipe = {
             ...currentRecipe,
+            createdAt: currentRecipe.createdAt ?? currentRecipe.updatedAt,
             title: trimmedTitle,
             summary: payload.summary,
             ingredients,
@@ -1208,6 +1215,8 @@ export default function HomePage() {
       }
       const updatedRecipe: Recipe = {
         ...currentRecipe,
+        createdAt: currentRecipe.createdAt ?? currentRecipe.updatedAt,
+        updatedAt: new Date().toISOString(),
         title: trimmedTitle,
         summary: payload.summary,
         ingredients,
@@ -1238,6 +1247,7 @@ export default function HomePage() {
         isFavorite: false,
         order: nextLocalOrder,
         owner: null,
+        createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         updatedBy: null,
         updatedById: null,
@@ -1271,6 +1281,7 @@ export default function HomePage() {
         isFavorite: false,
         order: nextLocalOrder,
         owner: offlineOwner,
+        createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         updatedBy: offlineOwner,
         updatedById: offlineOwner?.id ?? null,
@@ -1843,17 +1854,15 @@ export default function HomePage() {
     }
     return orderedRecipes;
   }, [favoritesOnly, libraryFilter, orderedRecipes, ownedRecipes]);
-  const favoritesViewEmpty =
-    libraryFilter === "favorites" && favoriteCount === 0;
-  const effectiveSortMode = favoritesViewEmpty ? "default" : sortMode;
-  const displayedRecipes = useMemo<Recipe[]>(() => {
-    if (libraryFilter === "favorites" || effectiveSortMode === "default") {
-      return baseLibrary;
-    }
-    const favoriteFirst = baseLibrary.filter((recipe) => recipe.isFavorite);
-    const nonFavorites = baseLibrary.filter((recipe) => !recipe.isFavorite);
-    return [...favoriteFirst, ...nonFavorites];
-  }, [baseLibrary, effectiveSortMode, libraryFilter]);
+  const displayedRecipes = useMemo(
+    () => sortRecipes(baseLibrary, sortMode),
+    [baseLibrary, sortMode]
+  );
+  const isSearching = Boolean(recipeSearch.trim());
+  const matchingRecipes = useMemo(
+    () => searchRecipes(displayedRecipes, recipeSearch),
+    [displayedRecipes, recipeSearch]
+  );
   const showRecipeSkeletons = isAuthenticated && !recipesLoaded;
   const librarySummary = showRecipeSkeletons
     ? "Loading recipes…"
@@ -1865,13 +1874,71 @@ export default function HomePage() {
       : "Sign in to see owned recipes"
     : `${orderedRecipes.length} saved`;
   const canDragReorder =
-    effectiveSortMode === "default" && displayedRecipes.length > 1;
+    !isSearching && sortMode === "default" && displayedRecipes.length > 1;
 
   useEffect(() => {
     if (!canDragReorder && draggingRecipeId) {
       setDraggingRecipeId(null);
     }
   }, [canDragReorder, draggingRecipeId]);
+
+  useEffect(() => {
+    if (!draggingRecipeId || !canDragReorder) return;
+
+    let pointerY: number | null = null;
+    let frame = 0;
+    let previousTime = 0;
+
+    const scrollWhileDragging = (time: number) => {
+      frame = 0;
+      if (pointerY === null) {
+        previousTime = 0;
+        return;
+      }
+      const edge = Math.min(120, window.innerHeight / 4);
+      const topStrength = Math.max(0, (edge - pointerY) / edge);
+      const bottomStrength = Math.max(0, (pointerY - (window.innerHeight - edge)) / edge);
+      const speed = (bottomStrength - topStrength) * 650;
+      if (!speed) {
+        previousTime = 0;
+        return;
+      }
+      const elapsed = previousTime ? Math.min(time - previousTime, 32) : 0;
+      previousTime = time;
+      window.scrollBy(0, speed * elapsed / 1000);
+      frame = window.requestAnimationFrame(scrollWhileDragging);
+    };
+
+    const trackPointer = (event: globalThis.DragEvent) => {
+      pointerY = Math.max(0, Math.min(event.clientY, window.innerHeight));
+      if (!frame) frame = window.requestAnimationFrame(scrollWhileDragging);
+    };
+    const leaveWindow = (event: globalThis.DragEvent) => {
+      if (event.relatedTarget === null &&
+          (event.clientX <= 0 || event.clientX >= window.innerWidth ||
+           event.clientY <= 0 || event.clientY >= window.innerHeight)) {
+        pointerY = null;
+      }
+    };
+    const stopScrolling = () => {
+      pointerY = null;
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+      previousTime = 0;
+    };
+
+    window.addEventListener("dragover", trackPointer, true);
+    window.addEventListener("dragleave", leaveWindow, true);
+    window.addEventListener("drop", stopScrolling, true);
+    window.addEventListener("dragend", stopScrolling, true);
+    return () => {
+      stopScrolling();
+      window.removeEventListener("dragover", trackPointer, true);
+      window.removeEventListener("dragleave", leaveWindow, true);
+      window.removeEventListener("drop", stopScrolling, true);
+      window.removeEventListener("dragend", stopScrolling, true);
+    };
+  }, [draggingRecipeId, canDragReorder]);
 
   const finalizeRecipeDrag = useCallback(() => {
     setDraggingRecipeId(null);
@@ -2228,49 +2295,54 @@ export default function HomePage() {
                     </span>
                   </button>
                 </div>
-                <button
-                  type="button"
-                  aria-pressed={sortMode === "favorites-first"}
-                  disabled={
-                    libraryFilter === "favorites" && favoriteCount === 0
-                  }
-                  onClick={() =>
-                    setSortMode((current) =>
-                      current === "favorites-first"
-                        ? "default"
-                        : "favorites-first"
-                    )
-                  }
-                  title={
-                    libraryFilter === "favorites"
-                      ? favoriteCount === 0
-                        ? "Add a favorite to enable this"
-                        : "Favorites view already shows only starred recipes"
-                      : "Bubble favorites to the top of the list"
-                  }
-                  className={`rounded-2xl border px-4 py-2 text-xs font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400 disabled:cursor-not-allowed disabled:opacity-60 ${
-                    sortMode === "favorites-first" &&
-                    libraryFilter !== "favorites"
-                      ? "border-rose-200 bg-rose-50 text-rose-600"
-                      : "border-slate-200 bg-white/70 text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  Favorites first
-                </button>
-                <p className="text-xs text-slate-400">
-                  {canDragReorder
-                    ? libraryFilter === "favorites"
-                      ? "Drag any favorite to re-rank this view."
-                      : libraryFilter === "mine"
-                      ? "Drag recipes you created to adjust their rank."
-                      : "Drag recipes to reorder your library."
-                    : effectiveSortMode !== "default"
-                    ? "Disable Favorites first to drag and drop recipes."
-                    : displayedRecipes.length <= 1
-                    ? "Add another recipe to unlock drag-and-drop ordering."
-                    : "Drag-to-reorder works in All, Mine, or Favorites while using default sorting."}
-                </p>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                  Sort by
+                  <select
+                    value={sortMode}
+                    onChange={(event) => setSortMode(event.target.value as RecipeSortMode)}
+                    className="max-w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+                  >
+                    {RECIPE_SORT_OPTIONS.map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+                {canDragReorder && (
+                  <p className="text-xs text-slate-400">Drag to rearrange recipes.</p>
+                )}
               </div>
+            </div>
+            <div className="mt-5">
+              <label
+                htmlFor="recipe-search"
+                className="mb-1 block text-sm font-semibold text-slate-700"
+              >
+                Search recipes
+              </label>
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-rose-400">
+                <input
+                  id="recipe-search"
+                  type="search"
+                  value={recipeSearch}
+                  onChange={(event) => setRecipeSearch(event.target.value)}
+                  placeholder="Search titles, ingredients, or tags"
+                  className="min-w-0 flex-1 bg-transparent py-2 text-sm text-slate-900 outline-none"
+                />
+                {recipeSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setRecipeSearch("")}
+                    className="rounded-lg px-2 py-1 text-sm font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {isSearching && (
+                <p role="status" className="mt-2 text-sm text-slate-500">
+                  {matchingRecipes.length} matching {matchingRecipes.length === 1 ? "recipe" : "recipes"}
+                </p>
+              )}
             </div>
             <div
               className="mt-6 space-y-4"
@@ -2312,9 +2384,11 @@ export default function HomePage() {
                     <div className="mt-4 h-10 w-full rounded-xl bg-slate-200" />
                   </div>
                 ))
-              ) : displayedRecipes.length === 0 ? (
+              ) : matchingRecipes.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-sm text-slate-500">
-                  {libraryFilter === "favorites"
+                  {isSearching
+                    ? "No recipes match your search in this view. Try another search or clear it."
+                    : libraryFilter === "favorites"
                     ? "Mark recipes as favorites to spotlight them here."
                     : libraryFilter === "mine"
                     ? currentUserId
@@ -2323,7 +2397,7 @@ export default function HomePage() {
                     : "No saved recipes yet. Add your first creation to see it in this library."}
                 </div>
               ) : (
-                displayedRecipes.map((recipe) => {
+                matchingRecipes.map((recipe) => {
                   const recipeOwnerLabel =
                     recipe.owner?.name || recipe.owner?.email || "Shared";
                   const isRecipeOwner = recipe.owner?.id === currentUserId;
