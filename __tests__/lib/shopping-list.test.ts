@@ -196,13 +196,22 @@ describe("summarizeEntries", () => {
     expect(summarizeEntries(entries)).toBe("1 kilogram + 100 grams");
   });
 
-  it("keeps metric and US weight entries separate", () => {
+  it("combines metric and US weight entries and displays them in metric units", () => {
     const entries: QuantityEntry[] = [
-      buildEntry({ amountValue: 1, measureText: "ounce", quantityText: "1 oz" }),
+      buildEntry({ amountValue: 100, measureText: "gram", quantityText: "100 g" }),
+      buildEntry({ amountValue: 1, measureText: "pound", quantityText: "1 lb" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("553.59 grams");
+  });
+
+  it("uses metric units for mixed weight entries regardless of entry order", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "pound", quantityText: "1 lb" }),
       buildEntry({ amountValue: 100, measureText: "gram", quantityText: "100 g" }),
     ];
 
-    expect(summarizeEntries(entries)).toBe("1 oz + 100 g");
+    expect(summarizeEntries(entries)).toBe("553.59 grams");
   });
 
   it("keeps metric and US volume entries separate", () => {
