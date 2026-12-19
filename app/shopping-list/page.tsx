@@ -630,23 +630,6 @@ export default function ShoppingListPage() {
     [quantityEditor, updateQuantity]
   );
 
-  const focusWithoutScroll = useCallback(
-    (element: HTMLElement | null, position?: { x: number; y: number }) => {
-      if (!element || typeof window === "undefined") {
-        return;
-      }
-      const x = position?.x ?? window.scrollX;
-      const y = position?.y ?? window.scrollY;
-      try {
-        element.focus({ preventScroll: true });
-      } catch {
-        element.focus();
-      }
-      window.scrollTo({ top: y, left: x, behavior: "auto" });
-    },
-    []
-  );
-
   const handleCrossToggle = useCallback(
     (
       item: ShoppingListItem,
@@ -654,10 +637,6 @@ export default function ShoppingListPage() {
       button?: HTMLButtonElement | null
     ) => {
       const ownerId = item.ownerId;
-      const initialScroll =
-        !nextCrossed && typeof window !== "undefined"
-          ? { x: window.scrollX, y: window.scrollY }
-          : null;
       setCrossedOff(item.storageKey, nextCrossed, ownerId);
       if (nextCrossed && item.isSelf && isAuthenticated) {
         showToast(`${item.label} checked off. Add to pantry?`, "success", {
@@ -678,16 +657,17 @@ export default function ShoppingListPage() {
       }
       if (!nextCrossed && button) {
         window.requestAnimationFrame(() => {
-          if (!button.isConnected) {
-            return;
-          }
-          focusWithoutScroll(button, initialScroll ?? undefined);
+          const row = Array.from(
+            document.querySelectorAll<HTMLElement>("[data-item-highlight-key]")
+          ).find((element) =>
+            element.dataset.itemHighlightKey === `${ownerId}::${item.storageKey}`
+          );
+          row?.querySelector("button")?.focus({ preventScroll: true });
         });
       }
     },
     [
       addPantryItem,
-      focusWithoutScroll,
       isAuthenticated,
       setCrossedOff,
       showToast,
