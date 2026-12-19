@@ -36,6 +36,8 @@ import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { useShoppingList } from "@/components/shopping-list-context";
 import { useToast } from "@/components/toast-provider";
 import {
+  convertQuantitySummary,
+  getConvertibleMeasureOptions,
   getMeasureDisplay,
   MEASURE_OPTIONS,
   normalizeMeasureText,
@@ -52,6 +54,7 @@ type QuantityEditorState = {
   unit: string;
   customDraft: string;
   fallbackSummary: string;
+  conversionUnit: string;
 };
 
 const UNICODE_FRACTIONS: Record<string, number> = {
@@ -285,7 +288,6 @@ export default function ShoppingListPage() {
     setCrossedOff,
     getEntriesForItem,
     updateQuantity,
-    totalItems,
     isSyncing,
     externalUpdateNotice,
     acknowledgeExternalUpdate,
@@ -294,6 +296,10 @@ export default function ShoppingListPage() {
     addPantryItem,
     removePantryItem,
     refreshPantry,
+    highlightedQuantityKeys,
+    clearQuantityHighlights,
+    highlightedItemKeys,
+    clearItemHighlights,
   } = useShoppingList();
   const { showToast } = useToast();
   const { refreshCollaborations } = useCollaborationUI();
@@ -326,7 +332,87 @@ export default function ShoppingListPage() {
   const activeList =
     lists.find((list) => list.ownerId === selectedListId) ?? lists[0] ?? null;
   const activeOwnerId = activeList?.ownerId ?? null;
+  const activeQuantityHighlightKeys = useMemo(
+    () =>
+      activeOwnerId
+        ? highlightedQuantityKeys.filter((key) =>
+            key.startsWith(`${activeOwnerId}::`)
+          )
+        : [],
+    [activeOwnerId, highlightedQuantityKeys]
+  );
+  useEffect(() => {
+    if (!hasHydrated || !activeQuantityHighlightKeys.length) {
+      return;
+    }
+    const highlightedButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        "[data-quantity-highlight-key]"
+      )
+    ).filter((button) =>
+      activeQuantityHighlightKeys.includes(
+        button.dataset.quantityHighlightKey ?? ""
+      )
+    );
+    const hasVisibleHighlight = highlightedButtons.some((button) => {
+      const rect = button.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    });
+    if (!hasVisibleHighlight && highlightedButtons[0]) {
+      highlightedButtons[0].scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+    const timeout = window.setTimeout(
+      () => clearQuantityHighlights(activeQuantityHighlightKeys),
+      1400
+    );
+    return () => window.clearTimeout(timeout);
+  }, [
+    activeQuantityHighlightKeys,
+    clearQuantityHighlights,
+    hasHydrated,
+  ]);
+  const activeItemHighlightKeys = useMemo(
+    () =>
+      activeOwnerId
+        ? highlightedItemKeys.filter((key) =>
+            key.startsWith(`${activeOwnerId}::`)
+          )
+        : [],
+    [activeOwnerId, highlightedItemKeys]
+  );
+  useEffect(() => {
+    if (!hasHydrated || !activeItemHighlightKeys.length) {
+      return;
+    }
+    const highlightedRows = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-item-highlight-key]")
+    ).filter((row) =>
+      activeItemHighlightKeys.includes(row.dataset.itemHighlightKey ?? "")
+    );
+    const hasVisibleHighlight = highlightedRows.some((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    });
+    if (!hasVisibleHighlight && highlightedRows[0]) {
+      highlightedRows[0].scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+    const timeout = window.setTimeout(
+      () => clearItemHighlights(activeItemHighlightKeys),
+      1400
+    );
+    return () => window.clearTimeout(timeout);
+  }, [activeItemHighlightKeys, clearItemHighlights, hasHydrated]);
   const emptyState = items.length === 0;
+  const readyItemsCount = useMemo(
+    () => items.filter((item) => !item.crossedOffAt).length,
+    [items]
+  );
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { delay: 120, tolerance: 8 },
@@ -413,6 +499,7 @@ export default function ShoppingListPage() {
       setQuantityEditor({
         key: storageKey,
         ownerId: activeOwnerId,
+        conversionUnit: getConvertibleMeasureOptions(unitSummary)[0]?.value ?? "",
         ...editorFields,
       });
       setQuantityError(null);
@@ -443,6 +530,21 @@ export default function ShoppingListPage() {
       current ? { ...current, customDraft: value } : current
     );
   }, []);
+
+  const handleConversionUnitChange = useCallback((value: string) => {
+    setQuantityEditor((current) => current ? { ...current, conversionUnit: value } : current);
+  }, []);
+
+  const handleConvertQuantity = useCallback(() => {
+    if (!quantityEditor) return;
+    const converted = convertQuantitySummary(quantityEditor.fallbackSummary, quantityEditor.conversionUnit);
+    if (!converted) return;
+    setQuantityEditor((current) => current ? {
+      ...current,
+      mode: "custom",
+      customDraft: converted,
+    } : current);
+  }, [quantityEditor]);
 
   const activateStructuredMode = useCallback(() => {
     setQuantityEditor((current) => {
@@ -760,11 +862,24 @@ export default function ShoppingListPage() {
         setQuickAddError("Select a shopping list first");
         return;
       }
-      addItems([{ value: trimmed }], activeOwnerId, { position: "start" });
+      const result = addItems([{ value: trimmed }], activeOwnerId, {
+        position: "start",
+      });
+      const notices = [
+        result.restoredLabels.length
+          ? `Moved ${result.restoredLabels.join(", ")} from Completed back to your shopping list`
+          : "",
+        result.alreadyListedLabels.length
+          ? `Already on the list as listed: ${result.alreadyListedLabels.join(", ")}`
+          : "",
+      ].filter(Boolean);
+      if (notices.length) {
+        showToast(`${notices.join(". ")}.`, "info");
+      }
       setQuickAddDraft("");
       setQuickAddError(null);
     },
-    [activeOwnerId, addItems, quickAddDraft]
+    [activeOwnerId, addItems, quickAddDraft, showToast]
   );
 
   const handlePantrySubmit = useCallback(
@@ -949,8 +1064,8 @@ export default function ShoppingListPage() {
     if (emptyState) {
       return "No ingredients queued yet.";
     }
-    return `${totalItems} item${totalItems === 1 ? "" : "s"} ready to shop.`;
-  }, [emptyState, hasHydrated, totalItems]);
+    return `${readyItemsCount} item${readyItemsCount === 1 ? "" : "s"} ready to shop.`;
+  }, [emptyState, hasHydrated, readyItemsCount]);
 
   const rawItems = useMemo(
     () => (hasHydrated ? items : []),
@@ -998,11 +1113,20 @@ export default function ShoppingListPage() {
     ? items.find((candidate) => candidate.storageKey === quantityEditor.key) ??
       null
     : null;
+  const quantityConversionOptions = quantityEditor
+    ? getConvertibleMeasureOptions(quantityEditor.fallbackSummary)
+    : [];
 
   const renderListItem = (item: ShoppingListItem) => {
     const layoutKey = `${item.ownerId}:${item.storageKey}`;
     const isCrossed = Boolean(item.crossedOffAt);
     const isSwipeTarget = swipePreview.key === item.storageKey;
+    const isItemHighlighted = highlightedItemKeys.includes(
+      `${item.ownerId}::${item.storageKey}`
+    );
+    const isQuantityHighlighted = highlightedQuantityKeys.includes(
+      `${item.ownerId}::${item.storageKey}`
+    );
     const swipeOffset = clamp(
       isSwipeTarget ? swipePreview.deltaX : 0,
       -SWIPE_MAX_OFFSET,
@@ -1051,7 +1175,10 @@ export default function ShoppingListPage() {
             </div>
           </div>
           <div
-            className={`${cardClasses} relative z-10`}
+            className={`${cardClasses} relative z-10 ${
+              isItemHighlighted ? "shopping-item-highlight" : ""
+            }`}
+            data-item-highlight-key={`${item.ownerId}::${item.storageKey}`}
             style={{
               transform: `translateX(${swipeOffset}px)`,
               transition: isSwipeActive ? "none" : "transform 0.2s ease",
@@ -1092,6 +1219,7 @@ export default function ShoppingListPage() {
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <button
                   type="button"
+                  data-quantity-highlight-key={`${item.ownerId}::${item.storageKey}`}
                   onClick={() =>
                     beginQuantityEdit(item.storageKey, item.unitSummary)
                   }
@@ -1099,6 +1227,8 @@ export default function ShoppingListPage() {
                     isCrossed
                       ? "border-slate-200 text-slate-300"
                       : "border-slate-300 text-slate-600 hover:border-slate-400 hover:text-slate-900"
+                  } ${
+                    isQuantityHighlighted ? "shopping-quantity-highlight" : ""
                   }`}
                   title="Adjust quantity"
                 >
@@ -1567,6 +1697,35 @@ export default function ShoppingListPage() {
                     Custom
                   </button>
                 </div>
+                {quantityConversionOptions.length > 1 && quantityEditor && (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-500">
+                      Convert compatible units
+                    </p>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                      <select
+                        value={quantityEditor.conversionUnit}
+                        onChange={(event) => handleConversionUnitChange(event.target.value)}
+                        className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                        aria-label="Convert quantity to unit"
+                      >
+                        {quantityConversionOptions.map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleConvertQuantity}
+                        className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-100"
+                      >
+                        Convert
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[11px] text-slate-500">
+                      The converted quantity appears in the editor. Save to replace the current amounts.
+                    </p>
+                  </div>
+                )}
                 {quantityEditor.mode === "structured" ? (
                   <>
                     <div className="grid gap-3 sm:grid-cols-2">
