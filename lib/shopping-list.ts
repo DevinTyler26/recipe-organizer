@@ -302,11 +302,15 @@ export function summarizeEntries(entries: QuantityEntry[]): string {
       const measure = normalizeMeasureText(entry.measureText);
       if (measure === firstMeasure) return true;
       const conversion = MEASURE_CONVERSIONS[measure];
-      return Boolean(
+      const compatibleDimension = Boolean(
         firstConversion &&
           conversion &&
-          conversion.dimension === firstConversion.dimension &&
-          getMeasureFamily(measure) === getMeasureFamily(firstMeasure)
+          conversion.dimension === firstConversion.dimension
+      );
+      return Boolean(
+        compatibleDimension &&
+          (firstConversion?.dimension === "weight" ||
+            getMeasureFamily(measure) === getMeasureFamily(firstMeasure))
       );
     });
 
