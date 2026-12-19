@@ -13,6 +13,8 @@ import {
 import { useSession } from "next-auth/react";
 
 import {
+  addIngredientsToState,
+  setCrossedOffFlag,
   collectSourceTitles,
   IncomingIngredient,
   QuantityEntry,
@@ -182,16 +184,6 @@ function readStoredState(): ShoppingListState {
     return {};
   }
 }
-
-const getNextOrderValue = (state: ShoppingListState) => {
-  const orders = Object.values(state).map((record) => record.order ?? 0);
-  return orders.length ? Math.max(...orders) : -1;
-};
-
-const getLowestOrderValue = (state: ShoppingListState) => {
-  const orders = Object.values(state).map((record) => record.order ?? 0);
-  return orders.length ? Math.min(...orders) : null;
-};
 
 const LOCAL_OWNER_ID = "local";
 const LOCAL_LIST_LABEL = "This device";
@@ -1281,7 +1273,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           findNumericQuantityChangeKeys(localStore, ingredients)
         );
         setLocalStore((current) =>
-          addIngredientsToState(current, ingredients, options?.position)
+          addIngredientsToState(current, ingredients, createId, options?.position)
         );
         return {
           addedCount: ingredients.length,
@@ -1315,7 +1307,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           findNumericQuantityChangeKeys(localStore, ingredients)
         );
         setLocalStore((current) =>
-          addIngredientsToState(current, ingredients, options?.position)
+          addIngredientsToState(current, ingredients, createId, options?.position)
         );
         return {
           addedCount: ingredients.length,
@@ -1353,14 +1345,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
 
       if (!isClientOnline) {
         const didUpdate = applyOwnerStateMutation(targetOwnerId, (state) =>
-          addIngredientsToState(state, filtered, options?.position)
+          addIngredientsToState(state, filtered, createId, options?.position)
         );
         if (didUpdate) {
           queueOfflineMutation({
             kind: "ADD_ITEMS",
             ownerId: targetOwnerId,
             ingredients: filtered,
-            position: options?.position,
+            position: options?.position ?? "start",
           });
         }
         return {
@@ -1373,14 +1365,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       }
 
       void applyOwnerStateMutation(targetOwnerId, (state) =>
-        addIngredientsToState(state, filtered, options?.position)
+        addIngredientsToState(state, filtered, createId, options?.position)
       );
 
       void runRemoteMutation({
         kind: "ADD_ITEMS",
         ownerId: targetOwnerId,
         ingredients: filtered,
-        position: options?.position,
+        position: options?.position ?? "start",
       });
       return {
         addedCount: filtered.length,
@@ -2169,59 +2161,6 @@ function findNumericQuantityChangeKeys(
   return Array.from(keys);
 }
 
-function addIngredientsToState(
-  state: ShoppingListState,
-  ingredients: IncomingIngredient[],
-  position: "start" | "end" = "end"
-): ShoppingListState {
-  if (!ingredients.length) {
-    return state;
-  }
-  const next = { ...state };
-  let orderCursor = getNextOrderValue(next);
-  const lowestOrder = getLowestOrderValue(next);
-  let prependCursor = (lowestOrder ?? 0) - 1;
-  let updated = false;
-  ingredients.forEach(({ value, recipeId, recipeTitle }) => {
-    const parsed = parseIngredient(value);
-    if (!parsed.label) return;
-    const key = parsed.normalizedLabel || normalizeLabel(parsed.label);
-    const entry: QuantityEntry = {
-      id: createId(),
-      quantityText: parsed.quantityText,
-      amountValue: parsed.amountValue,
-      measureText: parsed.measureText,
-      sourceRecipeId: recipeId,
-      sourceRecipeTitle: recipeTitle,
-    };
-    const existing = next[key];
-    if (existing) {
-      const entries =
-        existing.crossedOffAt != null
-          ? [entry]
-          : [...existing.entries, entry];
-      next[key] = {
-        ...existing,
-        label: parsed.label,
-        entries,
-        order: existing.order,
-        crossedOffAt: null,
-      };
-    } else {
-      const assignedOrder =
-        position === "start" ? prependCursor-- : (orderCursor += 1);
-      next[key] = {
-        label: parsed.label,
-        entries: [entry],
-        order: assignedOrder,
-        crossedOffAt: null,
-      };
-    }
-    updated = true;
-  });
-  return updated ? next : state;
-}
-
 function removeItemFromState(
   state: ShoppingListState,
   key: string
@@ -2333,31 +2272,6 @@ function reorderState(
     }
   });
   return updated ? next : state;
-}
-
-function setCrossedOffFlag(
-  state: ShoppingListState,
-  key: string,
-  crossedOffAt: number | null
-): ShoppingListState {
-  const record = state[key];
-  if (!record) {
-    return state;
-  }
-  const normalizedValue =
-    typeof crossedOffAt === "number" && Number.isFinite(crossedOffAt)
-      ? crossedOffAt
-      : null;
-  if ((record.crossedOffAt ?? null) === normalizedValue) {
-    return state;
-  }
-  return {
-    ...state,
-    [key]: {
-      ...record,
-      crossedOffAt: normalizedValue,
-    },
-  };
 }
 
 function applyQuantityOverrideToState(
