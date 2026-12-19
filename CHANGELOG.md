@@ -1,3 +1,11 @@
+## 1.3.0 (2026-12-19)
+
+* Merge pull request #33 from K-Nicholson/codex/recipe-search ([4401a1b](https://github.com/DevinTyler26/recipe-organizer/commit/4401a1b)), closes [#33](https://github.com/DevinTyler26/recipe-organizer/issues/33)
+* test: cover recipe search and sorting ([40212ba](https://github.com/DevinTyler26/recipe-organizer/commit/40212ba))
+* feat: add recipe library controls ([c347fc0](https://github.com/DevinTyler26/recipe-organizer/commit/c347fc0))
+* feat: add recipe search and sorting helpers ([6ffc678](https://github.com/DevinTyler26/recipe-organizer/commit/6ffc678))
+* ci: add env var ([a2c4f58](https://github.com/DevinTyler26/recipe-organizer/commit/a2c4f58))
+
 ## <small>1.2.1 (2026-01-26)</small>
 
 * Merge branch 'main' of github.com:DevinTyler26/recipe-organizer ([132f3a9](https://github.com/DevinTyler26/recipe-organizer/commit/132f3a9))
