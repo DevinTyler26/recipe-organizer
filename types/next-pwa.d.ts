@@ -8,7 +8,9 @@ declare module "next-pwa" {
     disable?: boolean;
     cacheOnFrontEndNav?: boolean;
     reloadOnOnline?: boolean;
-    workboxOptions?: Record<string, unknown>;
+    clientsClaim?: boolean;
+    importScripts?: string[];
+    runtimeCaching?: unknown[];
   };
 
   export default function withPWA(
