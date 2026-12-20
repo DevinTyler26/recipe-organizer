@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
+import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
+import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
 import { getCurrentUser } from "@/lib/auth";
 import { canAccessShoppingListOwner } from "@/lib/collaboration";
 import {
@@ -202,9 +204,9 @@ function parseAddItemsOperation(
 
   const requestedPosition =
     typeof rawOperation.position === "string" &&
-    rawOperation.position.toLowerCase() === "start"
-      ? "start"
-      : "end";
+    rawOperation.position.toLowerCase() === "end"
+      ? "end"
+      : "start";
 
   return {
     kind: "ADD_ITEMS",
@@ -246,10 +248,7 @@ function parseReorderOperation(
     );
   }
   const normalizedOrder = order
-    .map((entry) => {
-      const parsed = parseIngredient(entry);
-      return parsed.normalizedLabel || normalizeLabel(entry);
-    })
+    .map((entry) => normalizeLabel(entry))
     .filter((entry): entry is string => Boolean(entry));
   if (!normalizedOrder.length) {
     throw new BatchOperationError(
@@ -327,8 +326,8 @@ function normalizeLabelInput(value: unknown, index: number): string {
       `Operation ${index + 1} label is required`
     );
   }
-  const parsed = parseIngredient(value);
-  const normalized = parsed.normalizedLabel || normalizeLabel(value);
+  // Mutation labels are stored item keys, so preserve numbers and unit words.
+  const normalized = normalizeLabel(value);
   if (!normalized) {
     throw new BatchOperationError(
       `Operation ${index + 1} label could not be normalized`
@@ -397,43 +396,21 @@ async function applyAddItems(
     new Set(operation.entries.map(({ parsed }) => parsed.normalizedLabel))
   );
 
-  const orderAssignments = new Map<string, number>();
-  if (uniqueLabels.length) {
-    const existingOrders = await tx.shoppingListEntry.findMany({
-      where: {
-        ownerId: operation.ownerId,
-        normalizedLabel: { in: uniqueLabels },
-      },
-      select: { normalizedLabel: true, sortOrder: true },
-      orderBy: { sortOrder: "asc" },
-    });
-    existingOrders.forEach((entry) => {
-      if (!orderAssignments.has(entry.normalizedLabel)) {
-        orderAssignments.set(entry.normalizedLabel, entry.sortOrder ?? 0);
-      }
-    });
-  }
-
-  const orderBounds = await tx.shoppingListEntry.aggregate({
+  const existingOrders = await tx.shoppingListEntry.findMany({
+    where: { ownerId: operation.ownerId, normalizedLabel: { in: uniqueLabels } },
+    select: { normalizedLabel: true, sortOrder: true, crossedOffAt: true },
+    orderBy: { sortOrder: "asc" },
+  });
+  const bounds = await tx.shoppingListEntry.aggregate({
     where: { ownerId: operation.ownerId },
     _max: { sortOrder: true },
     _min: { sortOrder: true },
   });
-  let appendCursor = orderBounds._max.sortOrder ?? -1;
-  let prependCursor = (orderBounds._min.sortOrder ?? 0) - 1;
-
-  uniqueLabels.forEach((label) => {
-    if (orderAssignments.has(label)) {
-      return;
-    }
-    if (operation.position === "start") {
-      orderAssignments.set(label, prependCursor);
-      prependCursor -= 1;
-    } else {
-      appendCursor += 1;
-      orderAssignments.set(label, appendCursor);
-    }
-  });
+  const { orders: orderAssignments, completedLabels } = planShoppingListAddOrders(
+    uniqueLabels, existingOrders,
+    { min: bounds._min.sortOrder, max: bounds._max.sortOrder },
+    operation.position
+  );
 
   const entriesToCreate = operation.entries.map(({ parsed, meta }) => ({
     ownerId: operation.ownerId,
@@ -450,6 +427,15 @@ async function applyAddItems(
     crossedOffAt: null,
   }));
 
+  if (completedLabels.size) {
+    await tx.shoppingListEntry.deleteMany({
+      where: {
+        ownerId: operation.ownerId,
+        normalizedLabel: { in: Array.from(completedLabels) },
+        crossedOffAt: { not: null },
+      },
+    });
+  }
   if (uniqueLabels.length) {
     await tx.shoppingListEntry.updateMany({
       where: {
@@ -548,10 +534,9 @@ async function applyCrossedOffUpdate(
   userId: string,
   index: number
 ) {
-  const result = await tx.shoppingListEntry.updateMany({
-    where: { ownerId: operation.ownerId, normalizedLabel: operation.normalizedLabel },
-    data: { crossedOffAt: operation.crossedOffAt, updatedById: userId },
-  });
+  const result = await updateShoppingListCrossedOff(
+    tx, operation.ownerId, operation.normalizedLabel, operation.crossedOffAt, userId
+  );
   if (result.count === 0) {
     throw new BatchOperationError(
       `Operation ${index + 1} item not found`,

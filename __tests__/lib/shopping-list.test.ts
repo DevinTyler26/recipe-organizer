@@ -1,9 +1,14 @@
 /// <reference types="jest" />
 
 import {
+  addIngredientsToState,
+  setCrossedOffFlag,
   collectSourceTitles,
+  convertQuantitySummary,
   formatQuantity,
+  getConvertibleMeasureOptions,
   getMeasureDisplay,
+  normalizeLabel,
   normalizeMeasureText,
   parseIngredient,
   summarizeEntries,
@@ -43,6 +48,46 @@ describe("parseIngredient", () => {
       measureText: "",
     });
   });
+
+  it.each([
+    ["tbsp rice", "Tbsp Rice"],
+    ["cup noodles", "Cup Noodles"],
+    ["head cheese", "Head Cheese"],
+    ["pound cake", "Pound Cake"],
+    ["fl oz milk", "Fl Oz Milk"],
+  ])("does not infer a quantity from %s", (input, label) => {
+    expect(parseIngredient(input)).toEqual(expect.objectContaining({
+      label, quantityText: "", amountValue: null, measureText: "",
+    }));
+  });
+
+  it("still parses an explicitly numbered measure", () => {
+    expect(parseIngredient("1 tbsp rice")).toEqual(expect.objectContaining({
+      label: "Rice", quantityText: "1 tbsp", amountValue: 1, measureText: "tablespoon",
+    }));
+  });
+
+  it("keeps unmeasured ingredients and standalone unit words as listed", () => {
+    expect(parseIngredient("rice")).toEqual(expect.objectContaining({
+      label: "Rice", quantityText: "", amountValue: null, measureText: "",
+    }));
+    expect(parseIngredient("cup")).toEqual(expect.objectContaining({
+      label: "Cup", quantityText: "", amountValue: null, measureText: "",
+    }));
+    expect(parseIngredient("tbsp of")).toEqual(expect.objectContaining({
+      amountValue: null, measureText: "",
+    }));
+  });
+
+  it("parses fluid ounces as a volume unit", () => {
+    expect(parseIngredient("8 fl oz milk")).toEqual(
+      expect.objectContaining({
+        label: "Milk",
+        amountValue: 8,
+        measureText: "fluid ounce",
+      })
+    );
+  });
 });
 
 describe("summarizeEntries", () => {
@@ -55,6 +100,129 @@ describe("summarizeEntries", () => {
     expect(summarizeEntries(entries)).toBe("3 cups");
   });
 
+  it("converts compatible volume measures into the first unit", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({
+        amountValue: 0.25,
+        measureText: "cup",
+        quantityText: "1/4 cup",
+      }),
+      buildEntry({
+        amountValue: 0.5,
+        measureText: "cup",
+        quantityText: "1/2 cup",
+      }),
+      buildEntry({
+        amountValue: 1,
+        measureText: "tablespoon",
+        quantityText: "1 tbsp",
+      }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("13/16 cup");
+  });
+
+  it("converts compatible measures when an As listed entry is present", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ quantityText: "As listed" }),
+      buildEntry({ amountValue: 0.25, measureText: "cup", quantityText: "1/4 cup" }),
+      buildEntry({ amountValue: 0.5, measureText: "cup", quantityText: "1/2 cup" }),
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("As listed + 13/16 cup");
+  });
+
+  it("uses larger familiar volume units and keeps a smaller remainder", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 10, measureText: "cup", quantityText: "10 cups" }),
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("10 cups + 1 tablespoon");
+  });
+
+  it("expresses a tablespoon total as a practical cup fraction", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 4, measureText: "tablespoon", quantityText: "4 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1/4 cup");
+  });
+
+  it("converts fluid ounces with other volume units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 1, measureText: "fluid ounce", quantityText: "1 fl oz" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 1 fl oz");
+  });
+
+  it("keeps fluid ounces separate from spoon measures", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "tablespoon", quantityText: "1 tbsp" }),
+      buildEntry({ amountValue: 1, measureText: "fluid ounce", quantityText: "1 fl oz" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 tbsp + 1 fl oz");
+  });
+
+  it("does not use fluid ounces as an intermediate spoon measure", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 3, measureText: "tablespoon", quantityText: "3 tbsp" }),
+      buildEntry({ amountValue: 1.5, measureText: "teaspoon", quantityText: "1 1/2 tsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 3 tablespoons + 1.5 teaspoons");
+  });
+
+  it("keeps metric volume amounts in metric units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "liter", quantityText: "1 liter" }),
+      buildEntry({ amountValue: 250, measureText: "milliliter", quantityText: "250 ml" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 liter + 250 milliliters");
+  });
+
+  it("keeps metric weight amounts in metric units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 500, measureText: "gram", quantityText: "500 g" }),
+      buildEntry({ amountValue: 600, measureText: "gram", quantityText: "600 g" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 kilogram + 100 grams");
+  });
+
+  it("combines metric and US weight entries and displays them in metric units", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 100, measureText: "gram", quantityText: "100 g" }),
+      buildEntry({ amountValue: 1, measureText: "pound", quantityText: "1 lb" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("553.59 grams");
+  });
+
+  it("uses metric units for mixed weight entries regardless of entry order", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "pound", quantityText: "1 lb" }),
+      buildEntry({ amountValue: 100, measureText: "gram", quantityText: "100 g" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("553.59 grams");
+  });
+
+  it("keeps metric and US volume entries separate", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 1, measureText: "cup", quantityText: "1 cup" }),
+      buildEntry({ amountValue: 250, measureText: "milliliter", quantityText: "250 ml" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("1 cup + 250 ml");
+  });
+
   it("falls back to concatenating quantity text for mixed entries", () => {
     const entries: QuantityEntry[] = [
       buildEntry({ quantityText: "As listed" }),
@@ -62,6 +230,26 @@ describe("summarizeEntries", () => {
     ];
 
     expect(summarizeEntries(entries)).toBe("As listed + 1/2 cup");
+  });
+});
+
+describe("quantity conversion", () => {
+  it("offers matching weight units and converts only when requested", () => {
+    const options = getConvertibleMeasureOptions("100 g + 1 lb");
+    expect(options.map((option) => option.value)).toContain("gram");
+    expect(options.map((option) => option.value)).toContain("pound");
+    expect(convertQuantitySummary("100 g + 1 lb", "gram")).toBe("553.59 grams");
+  });
+
+  it("offers matching volume units and converts spoon amounts to cups", () => {
+    const options = getConvertibleMeasureOptions("1 cup + 1 tablespoon");
+    expect(options.map((option) => option.value)).toContain("fluid ounce");
+    expect(convertQuantitySummary("1 cup + 1 tablespoon", "cup")).toBe("1.06 cups");
+  });
+
+  it("does not offer conversion for unmeasured quantities", () => {
+    expect(getConvertibleMeasureOptions("As listed + 2")).toEqual([]);
+    expect(convertQuantitySummary("As listed + 2", "gram")).toBeNull();
   });
 });
 
@@ -83,6 +271,7 @@ describe("normalizeMeasureText", () => {
     expect(normalizeMeasureText("Tablespoons")).toBe("tablespoon");
     expect(normalizeMeasureText("TBSP")).toBe("tablespoon");
     expect(normalizeMeasureText("ml")).toBe("milliliter");
+    expect(normalizeMeasureText("fl oz")).toBe("fluid ounce");
   });
 });
 
@@ -104,5 +293,49 @@ describe("formatQuantity", () => {
 
   it("omits measure text when missing", () => {
     expect(formatQuantity(3, "")).toBe("3");
+  });
+});
+
+describe("saved shopping list keys", () => {
+  it.each(["Pound Cake", "Head Cheese", "5 Spice", "Cup Noodles"])(
+    "preserves the complete name when normalizing %s",
+    (label) => {
+      const key = normalizeLabel(label);
+      expect(normalizeLabel(key)).toBe(key);
+      expect(key).toBe(label.toLowerCase().replace(/noodles$/, "noodle"));
+    }
+  );
+});
+
+describe("shopping list placement", () => {
+  const makeId = () => "test-entry";
+  const initial = () => {
+    const state = addIngredientsToState({}, [{ value: "1 cup rice" }], makeId);
+    return addIngredientsToState(state, [{ value: "2 carrots" }], makeId);
+  };
+
+  it("puts new items ahead of existing items and leaves duplicates in place", () => {
+    const state = initial();
+    expect(state.carrot.order).toBeLessThan(state.rice.order);
+    const updated = addIngredientsToState(state, [{ value: "1 cup rice" }], makeId);
+    expect(updated.rice.order).toBe(state.rice.order);
+    expect(updated.rice.entries).toHaveLength(2);
+  });
+
+  it("moves an unchecked item to the top without changing its quantity", () => {
+    const state = setCrossedOffFlag(initial(), "rice", 123);
+    const restored = setCrossedOffFlag(state, "rice", null);
+    expect(restored.rice.order).toBeLessThan(restored.carrot.order);
+    expect(restored.rice.crossedOffAt).toBeNull();
+    expect(restored.rice.entries).toEqual(state.rice.entries);
+  });
+
+  it("moves an item added again from completed to the top with its new quantity", () => {
+    const state = setCrossedOffFlag(initial(), "rice", 123);
+    const restored = addIngredientsToState(state, [{ value: "2 cups rice" }], makeId);
+    expect(restored.rice.order).toBeLessThan(restored.carrot.order);
+    expect(restored.rice.crossedOffAt).toBeNull();
+    expect(restored.rice.entries).toHaveLength(1);
+    expect(restored.rice.entries[0].amountValue).toBe(2);
   });
 });

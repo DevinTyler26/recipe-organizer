@@ -1418,8 +1418,14 @@ export default function HomePage() {
         : `${activeShoppingList.ownerLabel}'s list`
       : "your shopping list";
     const itemLabel = result.addedCount === 1 ? "item" : "items";
+    const alreadyListedSuffix = result.alreadyListedLabels.length
+      ? ` Already on the list as listed: ${result.alreadyListedLabels.join(", ")}.`
+      : "";
+    const restoredSuffix = result.restoredLabels.length
+      ? ` Moved ${result.restoredLabels.join(", ")} from Completed back to your shopping list.`
+      : "";
     showToast(
-      `${result.addedCount} pantry ${itemLabel} added to ${destinationLabel}.`,
+      `${result.addedCount} pantry ${itemLabel} added to ${destinationLabel}.${restoredSuffix}${alreadyListedSuffix}`,
       "success",
       {
         onClick: () => router.push("/shopping-list"),
@@ -1504,8 +1510,14 @@ export default function HomePage() {
           result.skippedIngredients.length === 1 ? "" : "s"
         }.`
       : "";
+    const alreadyListedSuffix = result.alreadyListedLabels.length
+      ? ` Already on the list as listed: ${result.alreadyListedLabels.join(", ")}.`
+      : "";
+    const restoredSuffix = result.restoredLabels.length
+      ? ` Moved ${result.restoredLabels.join(", ")} from Completed back to your shopping list.`
+      : "";
     showToast(
-      `${recipe.title} ingredients now live in ${destinationLabel}.${skippedSuffix}`,
+      `${recipe.title} ingredients now live in ${destinationLabel}.${skippedSuffix}${restoredSuffix}${alreadyListedSuffix}`,
       "success",
       {
         onClick: () => router.push("/shopping-list"),
