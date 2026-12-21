@@ -142,9 +142,18 @@ describe("summarizeEntries", () => {
     expect(summarizeEntries(entries)).toBe("10 cups + 1 tablespoon");
   });
 
-  it("expresses a tablespoon total as a practical cup fraction", () => {
+  it("keeps a single entry in its original unit", () => {
     const entries: QuantityEntry[] = [
       buildEntry({ amountValue: 4, measureText: "tablespoon", quantityText: "4 tbsp" }),
+    ];
+
+    expect(summarizeEntries(entries)).toBe("4 tbsp");
+  });
+
+  it("expresses a combined tablespoon total as a practical cup fraction", () => {
+    const entries: QuantityEntry[] = [
+      buildEntry({ amountValue: 2, measureText: "tablespoon", quantityText: "2 tbsp" }),
+      buildEntry({ amountValue: 2, measureText: "tablespoon", quantityText: "2 tbsp" }),
     ];
 
     expect(summarizeEntries(entries)).toBe("1/4 cup");
