@@ -291,6 +291,13 @@ export function parseIngredient(rawValue: string): ParsedIngredient {
 
 export function summarizeEntries(entries: QuantityEntry[]): string {
   if (!entries.length) return "—";
+  if (entries.length === 1) {
+    const [entry] = entries;
+    if (entry.quantityText.trim()) return entry.quantityText;
+    return entry.amountValue !== null
+      ? formatQuantity(entry.amountValue, entry.measureText)
+      : "As listed";
+  }
   const measuredEntries = entries.filter((entry) => entry.amountValue !== null);
   const firstMeasure = normalizeMeasureText(
     measuredEntries[0]?.measureText || ""
