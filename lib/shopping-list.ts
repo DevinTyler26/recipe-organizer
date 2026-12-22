@@ -62,17 +62,6 @@ type MeasureConversion = {
   baseUnits: number;
 };
 
-function getMeasureSystem(measure: string): "metric" | "us" | "other" {
-  if (["liter", "milliliter", "gram", "kilogram"].includes(measure)) return "metric";
-  if (["cup", "tablespoon", "teaspoon", "fluid ounce", "pint", "quart", "pound", "ounce"].includes(measure)) return "us";
-  return "other";
-}
-
-function getMeasureFamily(measure: string) {
-  if (measure === "fluid ounce") return "fluid-ounce";
-  return getMeasureSystem(measure);
-}
-
 const MEASURE_DEFINITIONS: MeasureDefinition[] = [
   { canonical: "bag", aliases: ["bag", "bags"] },
   { canonical: "bottle", aliases: ["bottle", "bottles"] },
@@ -82,6 +71,7 @@ const MEASURE_DEFINITIONS: MeasureDefinition[] = [
   { canonical: "cup", aliases: ["cup", "cups"] },
   { canonical: "dash", aliases: ["dash", "dashes"] },
   { canonical: "ear", plural: "ears", aliases: ["ear", "ears"] },
+  { canonical: "gallon", plural: "gallons", aliases: ["gallon", "gallons", "gal"] },
   { canonical: "fluid ounce", plural: "fluid ounces", aliases: ["fluid ounce", "fluid ounces", "fl oz"] },
   { canonical: "gram", plural: "grams", aliases: ["gram", "grams", "g"] },
   { canonical: "handful", aliases: ["handful", "handfuls"] },
@@ -125,6 +115,7 @@ export const MEASURE_OPTIONS = MEASURE_DEFINITIONS.map(
 const MEASURE_LOOKUP: Record<string, MeasureInfo> = {};
 
 const MEASURE_CONVERSIONS: Partial<Record<string, MeasureConversion>> = {
+  gallon: { dimension: "volume", baseUnits: 3785.411784 },
   cup: { dimension: "volume", baseUnits: 236.5882365 },
   tablespoon: { dimension: "volume", baseUnits: 14.78676478125 },
   teaspoon: { dimension: "volume", baseUnits: 4.92892159375 },
@@ -137,13 +128,6 @@ const MEASURE_CONVERSIONS: Partial<Record<string, MeasureConversion>> = {
   kilogram: { dimension: "weight", baseUnits: 1000 },
   pound: { dimension: "weight", baseUnits: 453.59237 },
   ounce: { dimension: "weight", baseUnits: 28.349523125 },
-};
-
-const ADAPTIVE_UNITS: Record<string, string[]> = {
-  "us-volume": ["cup", "tablespoon", "teaspoon"],
-  "metric-volume": ["liter", "milliliter"],
-  "us-weight": ["pound", "ounce"],
-  "metric-weight": ["kilogram", "gram"],
 };
 
 const IRREGULAR_PLURALS: Record<string, string> = {
@@ -309,16 +293,7 @@ export function summarizeEntries(entries: QuantityEntry[]): string {
       const measure = normalizeMeasureText(entry.measureText);
       if (measure === firstMeasure) return true;
       const conversion = MEASURE_CONVERSIONS[measure];
-      const compatibleDimension = Boolean(
-        firstConversion &&
-          conversion &&
-          conversion.dimension === firstConversion.dimension
-      );
-      return Boolean(
-        compatibleDimension &&
-          (firstConversion?.dimension === "weight" ||
-            getMeasureFamily(measure) === getMeasureFamily(firstMeasure))
-      );
+      return Boolean(firstConversion && conversion && conversion.dimension === firstConversion.dimension);
     });
 
   if (canAggregate) {
@@ -330,13 +305,7 @@ export function summarizeEntries(entries: QuantityEntry[]): string {
       );
     }, 0);
     if (firstConversion) {
-      if (firstMeasure === "fluid ounce") {
-        return formatQuantity(totalInBaseUnits / firstConversion.baseUnits, firstMeasure);
-      }
-      const preferredMeasure = firstConversion.dimension === "weight"
-        ? measuredEntries.find((entry) => ["gram", "kilogram"].includes(normalizeMeasureText(entry.measureText)))?.measureText ?? firstMeasure
-        : firstMeasure;
-      return formatAdaptiveQuantity(totalInBaseUnits, firstConversion.dimension, normalizeMeasureText(preferredMeasure));
+      return formatShoppingQuantity(totalInBaseUnits, firstConversion.dimension);
     }
     return formatQuantity(totalInBaseUnits, firstMeasure);
   }
@@ -359,7 +328,7 @@ export function summarizeEntries(entries: QuantityEntry[]): string {
       const measure = normalizeMeasureText(entry.measureText);
       const conversion = MEASURE_CONVERSIONS[measure];
       const key = conversion
-        ? `dimension:${conversion.dimension}:${getMeasureFamily(measure)}`
+        ? `dimension:${conversion.dimension}`
         : `measure:${measure}`;
       let part = numericParts.get(key);
       if (!part) {
@@ -408,7 +377,7 @@ export function summarizeEntries(entries: QuantityEntry[]): string {
       }
       const conversion = MEASURE_CONVERSIONS[part.measure];
       return conversion
-        ? formatAdaptiveQuantity(part.totalInBaseUnits, conversion.dimension, part.measure)
+        ? formatShoppingQuantity(part.totalInBaseUnits, conversion.dimension)
         : formatQuantity(part.totalInBaseUnits, part.measure);
     })
     .join(" + ");
@@ -439,87 +408,25 @@ export function convertQuantitySummary(summary: string, targetMeasure: string) {
   return formatQuantity(totalInBaseUnits / targetConversion.baseUnits, normalizeMeasureText(targetMeasure));
 }
 
-function formatAdaptiveQuantity(totalInBaseUnits: number, dimension: MeasureConversion["dimension"], preferredMeasure: string) {
-  if (preferredMeasure === "fluid ounce") {
-    return formatQuantity(totalInBaseUnits / MEASURE_CONVERSIONS[preferredMeasure]!.baseUnits, preferredMeasure);
+function formatShoppingQuantity(totalInBaseUnits: number, dimension: MeasureConversion["dimension"]) {
+  if (dimension === "weight") {
+    const measure = totalInBaseUnits >= MEASURE_CONVERSIONS.pound!.baseUnits ? "pound" : "ounce";
+    const value = totalInBaseUnits / MEASURE_CONVERSIONS[measure]!.baseUnits;
+    return formatQuantity(Math.round((value + 1e-9) * 100) / 100, measure);
   }
-  const system = dimension === "volume"
-    ? ["liter", "milliliter"].includes(preferredMeasure) ? "metric-volume" : "us-volume"
-    : ["gram", "kilogram"].includes(preferredMeasure) ? "metric-weight" : "us-weight";
-  const units = ADAPTIVE_UNITS[system]
-    .map((measure) => ({ measure, conversion: MEASURE_CONVERSIONS[measure]! }))
-    .filter(({ conversion }) => conversion.dimension === dimension);
-  let remainder = totalInBaseUnits;
-  const result: string[] = [];
-
-  if (system === "us-volume") {
-    const quartSize = MEASURE_CONVERSIONS.quart!.baseUnits;
-    const quartCount = totalInBaseUnits / quartSize;
-    if (Math.abs(quartCount - Math.round(quartCount)) < 1e-9 && quartCount >= 1) {
-      return formatQuantity(Math.round(quartCount), "quart");
-    }
-  }
-
-  if (system === "us-volume") {
-    const cupSize = MEASURE_CONVERSIONS.cup!.baseUnits;
-    if (totalInBaseUnits < cupSize) {
-      const cupAmount = totalInBaseUnits / cupSize;
-      const cupFraction = formatFraction(cupAmount);
-      if (cupFraction) return `${cupFraction} cup`;
-    }
-    const cupCount = Math.floor(totalInBaseUnits / cupSize + 1e-9);
-    const cupRemainder = (totalInBaseUnits - cupCount * cupSize) / cupSize;
-    if (cupCount > 0 && cupRemainder >= 1 / 8) {
-      const remainderFraction = formatFraction(cupRemainder);
-      if (remainderFraction) {
-        const combined = `${cupCount} ${remainderFraction}`;
-        return `${combined} ${cupCount === 1 && cupRemainder === 0 ? "cup" : "cups"}`;
-      }
-    }
-  }
-
-  units.forEach(({ measure, conversion }, index) => {
-    const nextConversion = units[index + 1]?.conversion;
-    const amount = remainder / conversion.baseUnits;
-    if (index === units.length - 1) {
-      if (amount > 1e-9) {
-        result.push(formatQuantity(Number(amount.toFixed(2)), measure));
-      }
-      remainder = 0;
-      return;
-    }
-    const whole = Math.floor(amount + 1e-9);
-    if (whole > 0) {
-      result.push(formatQuantity(whole, measure));
-      remainder -= whole * conversion.baseUnits;
-    }
-    if (nextConversion && remainder < nextConversion.baseUnits * 1e-9) {
-      remainder = 0;
-    }
-  });
-
-  if (remainder > 1e-7) {
-    const smallest = units[units.length - 1];
-    if (smallest) {
-      result.push(formatQuantity(remainder / smallest.conversion.baseUnits, smallest.measure));
-    }
-  }
-  return result.join(" + ") || formatQuantity(0, units[0]?.measure ?? "");
-}
-
-function formatFraction(value: number) {
-  const whole = Math.floor(value + 1e-9);
-  const fraction = value - whole;
-  const fractions: Array<[number, string]> = [
-    [1 / 2, "1/2"], [1 / 3, "1/3"], [2 / 3, "2/3"],
-    [1 / 4, "1/4"], [3 / 4, "3/4"], [1 / 8, "1/8"], [3 / 8, "3/8"],
-    [5 / 8, "5/8"], [7 / 8, "7/8"], [1 / 16, "1/16"], [3 / 16, "3/16"],
-    [5 / 16, "5/16"], [7 / 16, "7/16"], [9 / 16, "9/16"], [11 / 16, "11/16"],
-    [13 / 16, "13/16"], [15 / 16, "15/16"],
-  ];
-  const match = fractions.find(([decimal]) => Math.abs(fraction - decimal) < 1e-7);
-  if (!match) return null;
-  return `${whole ? `${whole} ` : ""}${match[1]}`;
+  const measure = totalInBaseUnits >= MEASURE_CONVERSIONS.gallon!.baseUnits
+    ? "gallon"
+    : totalInBaseUnits >= MEASURE_CONVERSIONS.quart!.baseUnits
+      ? "quart"
+      : totalInBaseUnits >= MEASURE_CONVERSIONS.pint!.baseUnits
+        ? "pint"
+        : totalInBaseUnits >= MEASURE_CONVERSIONS.cup!.baseUnits / 4
+          ? "cup"
+          : totalInBaseUnits >= MEASURE_CONVERSIONS.tablespoon!.baseUnits
+            ? "tablespoon"
+            : "teaspoon";
+  const value = totalInBaseUnits / MEASURE_CONVERSIONS[measure]!.baseUnits;
+  return formatQuantity(Math.round((value + 1e-9) * 100) / 100, measure);
 }
 
 export function collectSourceTitles(
