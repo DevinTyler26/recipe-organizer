@@ -7,7 +7,6 @@ import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
 import { getCurrentUser } from "@/lib/auth";
 import { canAccessShoppingListOwner } from "@/lib/collaboration";
 import {
-  collectSourceTitles,
   IncomingIngredient,
   normalizeLabel,
   parseIngredient,
@@ -26,6 +25,7 @@ class BatchOperationError extends Error {
 type ParsedIngredientEntry = {
   parsed: ReturnType<typeof parseIngredient>;
   meta: {
+    quantityOverride?: string;
     recipeId?: string;
     recipeTitle?: string;
   };
@@ -189,6 +189,7 @@ function parseAddItemsOperation(
     .map((item) => ({
       parsed: parseIngredient(item.value),
       meta: {
+        quantityOverride: typeof item.quantityOverride === "string" ? item.quantityOverride : undefined,
         recipeId: typeof item.recipeId === "string" ? item.recipeId : undefined,
         recipeTitle:
           typeof item.recipeTitle === "string" ? item.recipeTitle : undefined,
@@ -278,8 +279,10 @@ function parseUpdateQuantityOperation(
       `Operation ${index + 1} label is required for quantity updates`
     );
   }
-  const quantity =
-    typeof rawOperation.quantity === "string" ? rawOperation.quantity : "";
+  const quantity = rawOperation.quantity;
+  if (typeof quantity !== "string") {
+    throw new BatchOperationError(`Operation ${index + 1} quantity must be a string`);
+  }
   return {
     kind: "UPDATE_QUANTITY",
     ownerId,
@@ -421,6 +424,7 @@ async function applyAddItems(
     quantityText: parsed.quantityText || "As listed",
     amountValue: parsed.amountValue,
     measureText: parsed.measureText || null,
+    quantityOverride: meta.quantityOverride,
     sourceRecipeId: meta.recipeId,
     sourceRecipeTitle: meta.recipeTitle,
     sortOrder: orderAssignments.get(parsed.normalizedLabel) ?? 0,
@@ -476,56 +480,13 @@ async function applyQuantityUpdate(
     );
   }
 
-  const existingEntries = await tx.shoppingListEntry.findMany({
+  const { count } = await tx.shoppingListEntry.updateMany({
     where: { ownerId: operation.ownerId, normalizedLabel },
-    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    data: { quantityOverride: operation.quantity.trim() || null, updatedById: userId },
   });
-
-  if (!existingEntries.length) {
-    throw new BatchOperationError(
-      `Operation ${index + 1} item not found`,
-      404
-    );
+  if (!count) {
+    throw new BatchOperationError(`Operation ${index + 1} item not found`, 404);
   }
-
-  const preservedSources = collectSourceTitles(existingEntries);
-  const manualSourceTitle = preservedSources.length
-    ? preservedSources.join(" · ")
-    : "Manual adjustment";
-  const existingCrossedAt = existingEntries[0]?.crossedOffAt ?? null;
-  const baseLabel = existingEntries[0].label;
-  const sortOrder = existingEntries.reduce((minimum, entry) => {
-    if (typeof entry.sortOrder === "number") {
-      return Math.min(minimum, entry.sortOrder);
-    }
-    return minimum;
-  }, existingEntries[0].sortOrder ?? 0);
-
-  const trimmedQuantity = operation.quantity.trim();
-  const parsed = parseIngredient(
-    trimmedQuantity ? `${trimmedQuantity} ${baseLabel}`.trim() : baseLabel
-  );
-
-  await tx.shoppingListEntry.deleteMany({
-    where: { ownerId: operation.ownerId, normalizedLabel },
-  });
-  await tx.shoppingListEntry.create({
-    data: {
-      ownerId: operation.ownerId,
-      createdById: userId,
-      updatedById: userId,
-      label: baseLabel,
-      normalizedLabel,
-      quantityText: trimmedQuantity || "As listed",
-      amountValue:
-        trimmedQuantity && parsed.quantityText ? parsed.amountValue : null,
-      measureText: parsed.measureText || null,
-      sourceRecipeId: null,
-      sourceRecipeTitle: manualSourceTitle,
-      sortOrder,
-      crossedOffAt: existingCrossedAt,
-    },
-  });
 }
 
 async function applyCrossedOffUpdate(

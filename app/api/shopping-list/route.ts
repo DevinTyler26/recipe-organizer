@@ -3,7 +3,6 @@ import { prisma } from "@/lib/prisma";
 import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
 import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
 import {
-  collectSourceTitles,
   IncomingIngredient,
   QuantityEntry,
   ShoppingListState,
@@ -51,6 +50,7 @@ export async function GET() {
     const quantityEntry: QuantityEntry = {
       id: entry.id,
       quantityText: entry.quantityText,
+      quantityOverride: entry.quantityOverride ?? undefined,
       amountValue: entry.amountValue ?? null,
       measureText: entry.measureText ?? "",
       sourceRecipeId: entry.sourceRecipeId ?? undefined,
@@ -150,6 +150,7 @@ export async function POST(request: Request) {
     .map((item) => ({
       parsed: parseIngredient(item.value),
       meta: {
+        quantityOverride: typeof item.quantityOverride === "string" ? item.quantityOverride : undefined,
         recipeId: item.recipeId,
         recipeTitle: item.recipeTitle,
       },
@@ -196,6 +197,7 @@ export async function POST(request: Request) {
     quantityText: parsed.quantityText || "As listed",
     amountValue: parsed.amountValue,
     measureText: parsed.measureText || null,
+    quantityOverride: meta.quantityOverride,
     sourceRecipeId: meta.recipeId,
     sourceRecipeTitle: meta.recipeTitle,
     sortOrder: orderAssignments.get(parsed.normalizedLabel) ?? 0,
@@ -315,58 +317,17 @@ export async function PUT(request: Request) {
   }
 
   const normalizedLabel = normalizeLabel(label);
-  const existingEntries = await prisma.shoppingListEntry.findMany({
-    where: { ownerId: targetOwnerId, normalizedLabel },
-    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-  });
-
-  const preservedSources = collectSourceTitles(existingEntries);
-  const manualSourceTitle = preservedSources.length
-    ? preservedSources.join(" · ")
-    : "Manual adjustment";
-
-  const existingCrossedAt = existingEntries[0]?.crossedOffAt ?? null;
-
-  if (!existingEntries.length) {
-    return NextResponse.json({ error: "Item not found" }, { status: 404 });
+  if (typeof quantity !== "string") {
+    return NextResponse.json({ error: "quantity must be a string" }, { status: 400 });
   }
-
-  const baseLabel = existingEntries[0].label;
-  const sortOrder = existingEntries.reduce((minimum, entry) => {
-    if (typeof entry.sortOrder === "number") {
-      return Math.min(minimum, entry.sortOrder);
-    }
-    return minimum;
-  }, existingEntries[0].sortOrder ?? 0);
-
-  const quantityText = typeof quantity === "string" ? quantity.trim() : "";
-  const parsed = parseIngredient(
-    quantityText ? `${quantityText} ${baseLabel}`.trim() : baseLabel
-  );
-
   try {
-    await prisma.$transaction([
-      prisma.shoppingListEntry.deleteMany({
-        where: { ownerId: targetOwnerId, normalizedLabel },
-      }),
-      prisma.shoppingListEntry.create({
-        data: {
-          ownerId: targetOwnerId,
-          createdById: user.id,
-          updatedById: user.id,
-          label: baseLabel,
-          normalizedLabel,
-          quantityText: quantityText || "As listed",
-          amountValue:
-            quantityText && parsed.quantityText ? parsed.amountValue : null,
-          measureText: parsed.measureText || null,
-          sourceRecipeId: null,
-          sourceRecipeTitle: manualSourceTitle,
-          sortOrder,
-          crossedOffAt: existingCrossedAt,
-        },
-      }),
-    ]);
+    const { count } = await prisma.shoppingListEntry.updateMany({
+      where: { ownerId: targetOwnerId, normalizedLabel },
+      data: { quantityOverride: quantity.trim() || null, updatedById: user.id },
+    });
+    if (!count) {
+      return NextResponse.json({ error: "Item not found" }, { status: 404 });
+    }
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("Failed to update shopping list quantity", error);

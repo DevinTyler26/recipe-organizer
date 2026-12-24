@@ -133,6 +133,7 @@ model ShoppingListEntry {
   label             String
   normalizedLabel   String
   quantityText      String
+  quantityOverride  String?
   amountValue       Float?
   measureText       String?
   sourceRecipeId    String?
