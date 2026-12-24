@@ -2,6 +2,9 @@
 
 import {
   addIngredientsToState,
+  applyQuantityOverrideToState,
+  shoppingQuantity,
+  splitShoppingQuantity,
   setCrossedOffFlag,
   collectSourceTitles,
   convertQuantitySummary,
@@ -369,5 +372,43 @@ describe("shopping list placement", () => {
     expect(restored.rice.crossedOffAt).toBeNull();
     expect(restored.rice.entries).toHaveLength(1);
     expect(restored.rice.entries[0].amountValue).toBe(2);
+  });
+});
+
+describe("shopping list quantity edits", () => {
+  const butter = addIngredientsToState({}, [
+    { value: "8 oz butter", recipeId: "cake" },
+  ], () => "a");
+
+  it("keeps the recipe through conversions, manual edits and a reload", () => {
+    const converted = applyQuantityOverrideToState(butter, "butter", "0.5 pounds");
+    const edited = applyQuantityOverrideToState(converted, "butter", "2 cups");
+    expect(shoppingQuantity(edited.butter.entries)).toEqual({
+      unitSummary: "2 cups", originalSummary: "8 oz",
+    });
+    const reset = applyQuantityOverrideToState(JSON.parse(JSON.stringify(edited)), "butter", "");
+    expect(reset).toEqual(butter);
+    expect(shoppingQuantity(reset.butter.entries)).toEqual({ unitSummary: "8 oz" });
+  });
+
+  it("counts a shared override once and includes later recipe additions", () => {
+    const two = addIngredientsToState(butter, [{ value: "8 oz butter" }], () => "b");
+    const edited = applyQuantityOverrideToState(two, "butter", "2 cups");
+    const three = addIngredientsToState(edited, [{ value: "8 oz butter" }], () => "c");
+    expect(shoppingQuantity(three.butter.entries)).toEqual({
+      unitSummary: "2 cups + 8 oz", originalSummary: "1.5 pounds",
+    });
+    expect(applyQuantityOverrideToState(three, "butter", "").butter.entries).toHaveLength(3);
+  });
+
+  it("splits fractions and multiword units without losing custom text", () => {
+    expect(splitShoppingQuantity("1 1/2 fl oz")).toEqual({
+      amount: "1 1/2", unit: "fluid ounce", unitLabel: "fl oz", value: 1.5,
+    });
+    expect(splitShoppingQuantity("2 cups + 8 oz").unit).toBe("");
+    expect(splitShoppingQuantity("to taste").amount).toBe("to taste");
+    expect(convertQuantitySummary("8 oz", "cup")).toBeNull();
+    expect(convertQuantitySummary("1 tsp", "gallon")).toBe("0.0013 gallons");
+    expect(convertQuantitySummary("8 oz", "pound")).toBe("0.5 pounds");
   });
 });

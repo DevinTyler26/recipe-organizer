@@ -23,7 +23,8 @@ import {
   normalizeLabel,
   normalizeMeasureText,
   parseIngredient,
-  summarizeEntries,
+  shoppingQuantity,
+  applyQuantityOverrideToState,
 } from "@/lib/shopping-list";
 
 const STORAGE_KEY = "recipe-organizer-shopping-list";
@@ -1749,12 +1750,19 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         })
       );
 
-      const result = await runRemoteMutation({
-        kind: "UPDATE_QUANTITY",
-        ownerId: targetOwnerId,
-        label: key,
-        quantity: quantityText,
-      });
+      // Quantity edits are explicit form submissions. Persist them immediately
+      // so the editor can close as soon as the server has stored the new unit.
+      const result = await dispatchRemoteMutationBatch(
+        [
+          {
+            kind: "UPDATE_QUANTITY",
+            ownerId: targetOwnerId,
+            label: key,
+            quantity: quantityText,
+          },
+        ],
+        [targetOwnerId]
+      );
 
       if (!result.success) {
         commitRemoteLists(previousLists);
@@ -1764,12 +1772,12 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     [
       applyOwnerStateMutation,
       commitRemoteLists,
+      dispatchRemoteMutationBatch,
       isAuthenticated,
       isClientOnline,
       queueOfflineMutation,
       remoteLists,
       resolveOwnerId,
-      runRemoteMutation,
     ]
   );
 
@@ -2189,7 +2197,7 @@ function mapStateToItems(
       id: `${meta.ownerId}:${key}`,
       storageKey: key,
       label: record.label,
-      unitSummary: summarizeEntries(record.entries),
+      ...shoppingQuantity(record.entries),
       occurrences: record.entries.length,
       sources: collectSourceTitles(record.entries),
       order: record.order ?? 0,
@@ -2237,6 +2245,7 @@ function serializeListState(state: ShoppingListState) {
       crossedOffAt: record.crossedOffAt ?? null,
       entries: record.entries.map((entry) => ({
         quantityText: entry.quantityText,
+        quantityOverride: entry.quantityOverride,
         amountValue: entry.amountValue ?? null,
         measureText: entry.measureText ?? "",
         sourceRecipeId: entry.sourceRecipeId ?? null,
@@ -2272,59 +2281,6 @@ function reorderState(
     }
   });
   return updated ? next : state;
-}
-
-function applyQuantityOverrideToState(
-  state: ShoppingListState,
-  key: string,
-  quantityText: string
-): ShoppingListState {
-  const record = state[key];
-  if (!record) {
-    return state;
-  }
-  const manualEntry = buildManualQuantityEntry(
-    record.label,
-    quantityText,
-    collectSourceTitles(record.entries)
-  );
-  if (
-    record.entries.length === 1 &&
-    record.entries[0].quantityText === manualEntry.quantityText &&
-    record.entries[0].amountValue === manualEntry.amountValue &&
-    record.entries[0].measureText === manualEntry.measureText
-  ) {
-    return state;
-  }
-  return {
-    ...state,
-    [key]: {
-      ...record,
-      entries: [manualEntry],
-    },
-  };
-}
-
-function buildManualQuantityEntry(
-  label: string,
-  quantityText: string,
-  sourceTitles?: string[]
-): QuantityEntry {
-  const trimmed = quantityText.trim();
-  const parsed = parseIngredient(
-    trimmed ? `${trimmed} ${label}`.trim() : label
-  );
-  const manualSourceTitle =
-    sourceTitles && sourceTitles.length
-      ? sourceTitles.join(" · ")
-      : "Manual adjustment";
-  return {
-    id: createId(),
-    quantityText: trimmed || "As listed",
-    amountValue: trimmed && parsed.quantityText ? parsed.amountValue : null,
-    measureText: parsed.measureText,
-    sourceRecipeTitle: manualSourceTitle,
-  };
 }
 
 function reviveStore(value: unknown): ShoppingListState {
@@ -2417,6 +2373,7 @@ function reviveEntry(value: unknown): QuantityEntry | null {
   const entry = value as {
     id?: string;
     quantityText?: string;
+    quantityOverride?: string;
     amountValue?: number;
     measureText?: string;
     sourceRecipeId?: string;
@@ -2425,6 +2382,7 @@ function reviveEntry(value: unknown): QuantityEntry | null {
   return {
     id: typeof entry.id === "string" ? entry.id : createId(),
     quantityText: entry.quantityText || "",
+    quantityOverride: typeof entry.quantityOverride === "string" ? entry.quantityOverride : undefined,
     amountValue:
       typeof entry.amountValue === "number" ? entry.amountValue : null,
     measureText:
@@ -2651,6 +2609,7 @@ function hydrateOfflineIngredient(value: unknown): IncomingIngredient | null {
   }
   const record = value as {
     value?: unknown;
+    quantityOverride?: unknown;
     recipeId?: unknown;
     recipeTitle?: unknown;
   };
@@ -2664,6 +2623,9 @@ function hydrateOfflineIngredient(value: unknown): IncomingIngredient | null {
   const ingredient: IncomingIngredient = {
     value: normalizedValue,
   };
+  if (typeof record.quantityOverride === "string") {
+    ingredient.quantityOverride = record.quantityOverride;
+  }
   if (typeof record.recipeId === "string" && record.recipeId.length) {
     ingredient.recipeId = record.recipeId;
   }

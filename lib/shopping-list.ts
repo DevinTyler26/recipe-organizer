@@ -1,6 +1,7 @@
 import { nextShoppingListTopOrder } from "./shopping-list-order";
 
 export type QuantityEntry = {
+  quantityOverride?: string;
   id: string;
   quantityText: string;
   amountValue: number | null;
@@ -23,6 +24,7 @@ export type ShoppingListItem = {
   storageKey: string;
   label: string;
   unitSummary: string;
+  originalSummary?: string;
   occurrences: number;
   sources: string[];
   order: number;
@@ -34,6 +36,7 @@ export type ShoppingListItem = {
 
 export type IncomingIngredient = {
   value: string;
+  quantityOverride?: string;
   recipeId?: string;
   recipeTitle?: string;
 };
@@ -65,11 +68,11 @@ type MeasureConversion = {
 const MEASURE_DEFINITIONS: MeasureDefinition[] = [
   { canonical: "bag", aliases: ["bag", "bags"] },
   { canonical: "bottle", aliases: ["bottle", "bottles"] },
-  { canonical: "bunch", aliases: ["bunch", "bunches"] },
+  { canonical: "bunch", plural: "bunches", aliases: ["bunch", "bunches"] },
   { canonical: "can", aliases: ["can", "cans"] },
   { canonical: "clove", plural: "cloves", aliases: ["clove", "cloves"] },
   { canonical: "cup", aliases: ["cup", "cups"] },
-  { canonical: "dash", aliases: ["dash", "dashes"] },
+  { canonical: "dash", plural: "dashes", aliases: ["dash", "dashes"] },
   { canonical: "ear", plural: "ears", aliases: ["ear", "ears"] },
   { canonical: "gallon", plural: "gallons", aliases: ["gallon", "gallons", "gal"] },
   { canonical: "fluid ounce", plural: "fluid ounces", aliases: ["fluid ounce", "fluid ounces", "fl oz"] },
@@ -87,7 +90,7 @@ const MEASURE_DEFINITIONS: MeasureDefinition[] = [
   { canonical: "ounce", plural: "ounces", aliases: ["ounce", "ounces", "oz"] },
   { canonical: "package", aliases: ["package", "packages"] },
   { canonical: "pack", aliases: ["pack", "packs"] },
-  { canonical: "pinch", aliases: ["pinch", "pinches"] },
+  { canonical: "pinch", plural: "pinches", aliases: ["pinch", "pinches"] },
   { canonical: "pint", aliases: ["pint", "pints"] },
   { canonical: "quart", aliases: ["quart", "quarts"] },
   { canonical: "slice", aliases: ["slice", "slices"] },
@@ -273,6 +276,48 @@ export function parseIngredient(rawValue: string): ParsedIngredient {
   };
 }
 
+// An override covers all entries present at edit time. Later additions
+// still contribute to the total until the next edit or reset.
+export function shoppingQuantity(entries: QuantityEntry[]) {
+  const override = entries.find((entry) => entry.quantityOverride)?.quantityOverride;
+  const original = summarizeEntries(entries);
+  if (!override) return { unitSummary: original };
+
+  const parsed = parseIngredient(override);
+  const adjusted = {
+    id: entries[0].id,
+    quantityText: override,
+    amountValue: parsed.amountValue,
+    measureText: parsed.measureText,
+  };
+  return {
+    originalSummary: original,
+    unitSummary: summarizeEntries([
+      adjusted,
+      ...entries.filter((entry) => !entry.quantityOverride),
+    ]),
+  };
+}
+
+export function applyQuantityOverrideToState(
+  state: ShoppingListState,
+  key: string,
+  quantity: string
+): ShoppingListState {
+  const record = state[key];
+  const quantityOverride = quantity.trim() || undefined;
+  if (!record || record.entries.every((entry) => entry.quantityOverride === quantityOverride)) {
+    return state;
+  }
+  return {
+    ...state,
+    [key]: {
+      ...record,
+      entries: record.entries.map((entry) => ({ ...entry, quantityOverride })),
+    },
+  };
+}
+
 export function summarizeEntries(entries: QuantityEntry[]): string {
   if (!entries.length) return "—";
   if (entries.length === 1) {
@@ -405,7 +450,13 @@ export function convertQuantitySummary(summary: string, targetMeasure: string) {
     }
     totalInBaseUnits += part.amountValue * conversion.baseUnits;
   }
-  return formatQuantity(totalInBaseUnits / targetConversion.baseUnits, normalizeMeasureText(targetMeasure));
+  const result = totalInBaseUnits / targetConversion.baseUnits;
+  // Small conversions such as a teaspoon to gallons must not round to zero.
+  if (result > 0 && result < 0.1) {
+    const digits = Math.min(20, 2 - Math.floor(Math.log10(result)));
+    return `${Number(result.toPrecision(3)).toFixed(digits).replace(/0+$/, "")} ${getMeasureDisplay(targetMeasure, result)}`;
+  }
+  return formatQuantity(result, normalizeMeasureText(targetMeasure));
 }
 
 function formatShoppingQuantity(totalInBaseUnits: number, dimension: MeasureConversion["dimension"]) {
@@ -511,7 +562,7 @@ function parseNumericToken(token: string): number | null {
   if (/^\d+$/.test(token)) {
     return Number(token);
   }
-  if (/^\d+\.\d+$/.test(token)) {
+  if (/^\d*\.\d+$/.test(token)) {
     return Number(token);
   }
   if (/^\d+\/\d+$/.test(token)) {
@@ -558,12 +609,13 @@ export function addIngredientsToState(
   const lowestOrder = getLowestOrderValue(next);
   let prependCursor = nextShoppingListTopOrder(lowestOrder);
   let updated = false;
-  ingredients.forEach(({ value, recipeId, recipeTitle }) => {
+  ingredients.forEach(({ value, recipeId, recipeTitle, quantityOverride }) => {
     const parsed = parseIngredient(value);
     if (!parsed.label) return;
     const key = parsed.normalizedLabel || normalizeLabel(parsed.label);
     const entry: QuantityEntry = {
       id: createId(),
+      quantityOverride,
       quantityText: parsed.quantityText,
       amountValue: parsed.amountValue,
       measureText: parsed.measureText,
@@ -623,5 +675,25 @@ export function setCrossedOffFlag(
         ? nextShoppingListTopOrder(getLowestOrderValue(state))
         : record.order,
     },
+  };
+}
+
+export function splitShoppingQuantity(summary: string) {
+  const text = summary.trim().replace(/\s+/g, " ");
+  const parsed = parseIngredient(text);
+  if (
+    parsed.amountValue === null ||
+    parsed.quantityText !== text ||
+    (parsed.measureText && !MEASURE_OPTIONS.some(({ value }) => value === parsed.measureText))
+  ) {
+    return { amount: text, unit: "", unitLabel: "", value: null };
+  }
+  const tokens = text.split(" ");
+  const index = tokens.findIndex((token) => parseNumericToken(token) === null);
+  return {
+    amount: index < 0 ? text : tokens.slice(0, index).join(" "),
+    unit: parsed.measureText,
+    unitLabel: index < 0 ? "" : tokens.slice(index).join(" "),
+    value: parsed.amountValue,
   };
 }
