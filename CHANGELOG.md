@@ -1,3 +1,9 @@
+## 1.4.0 (2026-12-24)
+
+* feat: edit shopping quantities inline and restore recipe amounts (#35) ([ab65668](https://github.com/DevinTyler26/recipe-organizer/commit/ab65668)), closes [#35](https://github.com/DevinTyler26/recipe-organizer/issues/35)
+* Improve shopping list quantity handling (#32) ([86c16fa](https://github.com/DevinTyler26/recipe-organizer/commit/86c16fa)), closes [#32](https://github.com/DevinTyler26/recipe-organizer/issues/32)
+* Preserve units for single shopping list items (#34) ([39eb952](https://github.com/DevinTyler26/recipe-organizer/commit/39eb952)), closes [#34](https://github.com/DevinTyler26/recipe-organizer/issues/34)
+
 ## 1.3.0 (2026-12-19)
 
 * Merge pull request #33 from K-Nicholson/codex/recipe-search ([4401a1b](https://github.com/DevinTyler26/recipe-organizer/commit/4401a1b)), closes [#33](https://github.com/DevinTyler26/recipe-organizer/issues/33)
