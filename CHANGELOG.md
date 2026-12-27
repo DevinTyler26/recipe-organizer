@@ -1,3 +1,7 @@
+## <small>1.5.1 (2026-12-27)</small>
+
+* fix: keep recipe cards and shopping notifications within mobile screens (#37) ([9581389](https://github.com/DevinTyler26/recipe-organizer/commit/9581389)), closes [#37](https://github.com/DevinTyler26/recipe-organizer/issues/37)
+
 ## 1.5.0 (2026-12-27)
 
 * feat: improve ingredient parsing and shopping list measurements (#36) ([6e42998](https://github.com/DevinTyler26/recipe-organizer/commit/6e42998)), closes [#36](https://github.com/DevinTyler26/recipe-organizer/issues/36)
