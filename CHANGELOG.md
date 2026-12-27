@@ -1,3 +1,7 @@
+## 1.6.0 (2026-12-27)
+
+* feat: scale recipe ingredients and shopping list amounts per card (#39) ([379fe1b](https://github.com/DevinTyler26/recipe-organizer/commit/379fe1b)), closes [#39](https://github.com/DevinTyler26/recipe-organizer/issues/39)
+
 ## <small>1.5.2 (2026-12-27)</small>
 
 * fix: refresh shared shopping lists and preserve offline edits (#38) ([dfd1246](https://github.com/DevinTyler26/recipe-organizer/commit/dfd1246)), closes [#38](https://github.com/DevinTyler26/recipe-organizer/issues/38)
