@@ -2071,7 +2071,7 @@ export default function HomePage() {
       <main className="mx-auto flex w-full max-w-5xl flex-col gap-10">
         <AppNav />
 
-        <section className="mt-2 grid gap-10 lg:grid-cols-[1.1fr_0.9fr]">
+        <section className="mt-2 grid grid-cols-1 gap-10 lg:grid-cols-[1.1fr_0.9fr]">
           <form
             ref={recipeFormRef}
             onSubmit={handleSubmit}
@@ -2235,7 +2235,7 @@ export default function HomePage() {
             </div>
           </form>
 
-          <div className="rounded-3xl border border-white/70 bg-white/85 p-8 shadow-xl shadow-slate-200/70 backdrop-blur">
+          <div className="rounded-3xl border border-white/70 bg-white/85 p-4 shadow-xl shadow-slate-200/70 backdrop-blur sm:p-8">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex flex-col gap-1 sm:flex-1">
                 <h2 className="text-2xl font-semibold text-slate-900">
@@ -2246,7 +2246,7 @@ export default function HomePage() {
                 </span>
               </div>
               <div className="flex flex-col items-start gap-3 sm:items-end sm:flex-1">
-                <div className="inline-flex rounded-2xl border border-slate-200 bg-white/80 p-1 text-xs font-semibold text-slate-500">
+                <div className="inline-flex max-w-full rounded-2xl border border-slate-200 bg-white/80 p-1 text-xs font-semibold text-slate-500">
                   <button
                     type="button"
                     aria-pressed={libraryFilter === "all"}
@@ -2451,7 +2451,7 @@ export default function HomePage() {
                       onDrop={(event) => handleRecipeDrop(event, recipe.id)}
                       onDragEnd={finalizeRecipeDrag}
                       aria-grabbed={draggingRecipeId === recipe.id}
-                      className={`group relative rounded-2xl border p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg ${
+                      className={`group relative rounded-2xl border p-5 wrap-anywhere shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg ${
                         recipe.isFavorite
                           ? "border-rose-200 bg-rose-50/80 shadow-rose-100"
                           : "border-slate-100 bg-white/90 shadow-slate-100"
@@ -2635,11 +2635,11 @@ export default function HomePage() {
                             </p>
                           )}
                           {recipe.tags.length > 0 && (
-                            <div className="mt-2 flex flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+                            <div className="mt-2 flex flex-wrap items-center gap-2 pb-1">
                               {recipe.tags.map((tag, index) => (
                                 <span
                                   key={`${recipe.id}-tag-${index}`}
-                                  className="flex-shrink-0 rounded-full bg-rose-100/80 px-3 py-1 text-xs font-semibold text-rose-500 whitespace-nowrap"
+                                  className="rounded-xl bg-rose-100/80 px-3 py-1 text-xs font-semibold text-rose-500"
                                 >
                                   #{tag}
                                 </span>
@@ -2647,7 +2647,7 @@ export default function HomePage() {
                             </div>
                           )}
                         </div>
-                        <div className="flex flex-col items-start gap-2 text-left sm:items-end sm:text-right">
+                        <div className="flex shrink-0 flex-col items-start gap-2 text-left sm:items-end sm:text-right">
                           {isAuthenticated && recipe.isFavorite && (
                             <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-600">
                               Favorited
@@ -2670,7 +2670,7 @@ export default function HomePage() {
                             className={
                               isIngredientHeading(ingredient)
                                 ? "w-full font-semibold text-slate-800"
-                                : "rounded-full bg-white/70 px-3 py-1 text-slate-600 shadow-inner shadow-white/70"
+                                : "rounded-xl bg-white/70 px-3 py-1 text-slate-600 shadow-inner shadow-white/70"
                             }
                           >
                             {ingredient}

@@ -117,7 +117,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[1200] flex justify-center px-4 sm:bottom-auto sm:top-6 sm:justify-end">
         {active && (
           <div
-            className={`pointer-events-auto flex max-w-sm items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-semibold shadow-xl transition ${
+            className={`pointer-events-auto flex min-w-0 max-w-sm flex-wrap items-center justify-end gap-3 rounded-2xl border px-4 py-3 text-sm font-semibold shadow-xl transition ${
               toneStyles[active.tone]
             } ${active.onClick ? "cursor-pointer" : ""}`}
             onClick={() => {
@@ -127,7 +127,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               }
             }}
           >
-            <span className="flex-1 leading-snug">{active.message}</span>
+            <span className="flex-1 basis-full leading-snug wrap-anywhere sm:basis-0">
+              {active.message}
+            </span>
             {active.onClick && (
               <button
                 type="button"
