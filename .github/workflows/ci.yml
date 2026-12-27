@@ -60,7 +60,7 @@ jobs:
           DATABASE_URL: postgresql://user:pass@localhost:5432/recipe_organizer?schema=public
         run: npm run build
 
-      - name: Check collaborative shopping lists in Chromium
+      - name: Check recipe layouts and collaborative shopping lists in Chromium
         env:
           DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/recipe_organizer
           NEXTAUTH_URL: http://127.0.0.1:3000
@@ -72,4 +72,5 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "$NEXTAUTH_URL/shopping-list"
+          node tests/recipe-layout.mjs "$NEXTAUTH_URL"
           node tests/shopping-list-collaboration.mjs
