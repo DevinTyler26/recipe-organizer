@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
-import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
+import { updateShoppingListCrossedOff, updateShoppingQuantity } from "@/lib/shopping-list-persistence";
 import {
   IncomingIngredient,
   QuantityEntry,
@@ -294,10 +294,11 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const { ownerId, label, quantity } = (payload ?? {}) as {
+  const { ownerId, label, quantity, group } = (payload ?? {}) as {
     ownerId?: unknown;
     label?: unknown;
     quantity?: unknown;
+    group?: unknown;
   };
 
   if (typeof label !== "string" || !label.trim()) {
@@ -320,11 +321,13 @@ export async function PUT(request: Request) {
   if (typeof quantity !== "string") {
     return NextResponse.json({ error: "quantity must be a string" }, { status: 400 });
   }
+  if (group !== undefined && (typeof group !== "string" || !group)) {
+    return NextResponse.json({ error: "Invalid measurement group" }, { status: 400 });
+  }
   try {
-    const { count } = await prisma.shoppingListEntry.updateMany({
-      where: { ownerId: targetOwnerId, normalizedLabel },
-      data: { quantityOverride: quantity.trim() || null, updatedById: user.id },
-    });
+    const { count } = await prisma.$transaction(tx =>
+      updateShoppingQuantity(tx, targetOwnerId, normalizedLabel, user.id, quantity, group)
+    );
     if (!count) {
       return NextResponse.json({ error: "Item not found" }, { status: 404 });
     }

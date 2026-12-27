@@ -1,3 +1,4 @@
+import { shoppingLabel } from "./ingredient-label";
 import { nextShoppingListTopOrder } from "./shopping-list-order";
 
 export type QuantityEntry = {
@@ -24,7 +25,7 @@ export type ShoppingListItem = {
   storageKey: string;
   label: string;
   unitSummary: string;
-  originalSummary?: string;
+  quantities: ReturnType<typeof shoppingQuantityParts>;
   occurrences: number;
   sources: string[];
   order: number;
@@ -71,35 +72,35 @@ const MEASURE_DEFINITIONS: MeasureDefinition[] = [
   { canonical: "bunch", plural: "bunches", aliases: ["bunch", "bunches"] },
   { canonical: "can", aliases: ["can", "cans"] },
   { canonical: "clove", plural: "cloves", aliases: ["clove", "cloves"] },
-  { canonical: "cup", aliases: ["cup", "cups"] },
+  { canonical: "cup", aliases: ["cup", "cups", "c"] },
   { canonical: "dash", plural: "dashes", aliases: ["dash", "dashes"] },
   { canonical: "ear", plural: "ears", aliases: ["ear", "ears"] },
   { canonical: "gallon", plural: "gallons", aliases: ["gallon", "gallons", "gal"] },
-  { canonical: "fluid ounce", plural: "fluid ounces", aliases: ["fluid ounce", "fluid ounces", "fl oz"] },
-  { canonical: "gram", plural: "grams", aliases: ["gram", "grams", "g"] },
+  { canonical: "fluid ounce", plural: "fluid ounces", aliases: ["fluid ounce", "fluid ounces", "fl oz", "floz", "fluid oz", "fl ounce", "fl ounces"] },
+  { canonical: "gram", plural: "grams", aliases: ["gram", "grams", "g", "gm", "gms", "gramme", "grammes"] },
   { canonical: "handful", aliases: ["handful", "handfuls"] },
   { canonical: "head", aliases: ["head", "heads"] },
-  { canonical: "kilogram", plural: "kilograms", aliases: ["kilogram", "kilograms", "kg"] },
+  { canonical: "kilogram", plural: "kilograms", aliases: ["kilogram", "kilograms", "kg", "kgs", "kilogramme", "kilogrammes"] },
   { canonical: "pound", plural: "pounds", aliases: ["pound", "pounds", "lb", "lbs"] },
-  { canonical: "liter", plural: "liters", aliases: ["liter", "liters", "l"] },
+  { canonical: "liter", plural: "liters", aliases: ["liter", "liters", "l", "litre", "litres", "ltr"] },
   {
     canonical: "milliliter",
     plural: "milliliters",
-    aliases: ["milliliter", "milliliters", "ml"],
+    aliases: ["milliliter", "milliliters", "ml", "millilitre", "millilitres", "mls"],
   },
   { canonical: "ounce", plural: "ounces", aliases: ["ounce", "ounces", "oz"] },
-  { canonical: "package", aliases: ["package", "packages"] },
+  { canonical: "package", aliases: ["package", "packages", "pkg", "pkgs"] },
   { canonical: "pack", aliases: ["pack", "packs"] },
   { canonical: "pinch", plural: "pinches", aliases: ["pinch", "pinches"] },
-  { canonical: "pint", aliases: ["pint", "pints"] },
-  { canonical: "quart", aliases: ["quart", "quarts"] },
+  { canonical: "pint", aliases: ["pint", "pints", "pt", "pts"] },
+  { canonical: "quart", aliases: ["quart", "quarts", "qt", "qts"] },
   { canonical: "slice", aliases: ["slice", "slices"] },
   { canonical: "sprig", aliases: ["sprig", "sprigs"] },
   { canonical: "stick", aliases: ["stick", "sticks"] },
   {
     canonical: "tablespoon",
     plural: "tablespoons",
-    aliases: ["tablespoon", "tablespoons", "tbsp", "tbsps"],
+    aliases: ["tablespoon", "tablespoons", "tbsp", "tbsps", "tbs", "tbl", "tblsp"],
   },
   {
     canonical: "teaspoon",
@@ -208,65 +209,95 @@ export const normalizeLabel = (value: string) => {
   return tokens.join(" ");
 };
 
+const fractionSymbol = `[${Object.keys(UNICODE_FRACTIONS).join("")}]`;
+// Match mixed numbers before ranges so 1-1/2 remains one and a half.
+const amountPattern = new RegExp(
+  String.raw`^(?:(?:(\d+)[ -])?(\d+)[/⁄](\d+)|(\d*) ?(${fractionSymbol})|\d*\.\d+|\d+)`
+);
+
+function readAmount(text: string) {
+  const match = text.match(amountPattern);
+  if (!match) return null;
+  const [raw, whole, numerator, denominator, integer, symbol] = match;
+  const value = symbol
+    ? Number(integer) + UNICODE_FRACTIONS[symbol]
+    : denominator
+      ? Number(whole ?? 0) + Number(numerator) / Number(denominator)
+      : Number(raw);
+  return Number.isFinite(value) ? { raw, value } : null;
+}
+
+function readMeasure(text: string) {
+  const raw = text.match(/^(?:(?:fl\.? ?|fluid )(?:oz|ounces?)|[a-z]+)\.?(?=\s|,|$)/i)?.[0];
+  if (!raw) return null;
+  const canonical = normalizeMeasureText(raw);
+  return MEASURE_WORDS.has(canonical) ? { raw, canonical } : null;
+}
+
+const packageMeasures = new Set(["can", "bag", "bottle", "package", "pack"]);
+
+// The package size is part of the shopping key. Use one spelling for each unit.
+const packageUnits: Record<string, string> = {
+  ounce: "oz", pound: "lb", gram: "g", kilogram: "kg",
+  "fluid ounce": "fl oz", liter: "l", milliliter: "ml",
+  gallon: "gal", tablespoon: "tbsp", teaspoon: "tsp",
+};
+
+function readPackage(text: string) {
+  const match = text.match(/^\(([^()]+)\)\s*/);
+  if (!match) return null;
+  const container = readMeasure(text.slice(match[0].length));
+  if (!container || !packageMeasures.has(container.canonical)) return null;
+  const size = match[1].trim();
+  const amount = readAmount(size);
+  if (!amount) return null;
+  const unit = size.slice(amount.raw.length).trim().replace(/^-/, "");
+  const measure = readMeasure(unit);
+  if (!measure || measure.raw !== unit || !MEASURE_CONVERSIONS[measure.canonical]) return null;
+  return {
+    container,
+    suffix: ` (${amount.raw} ${packageUnits[measure.canonical] ?? measure.canonical})`,
+    length: match[0].length + container.raw.length,
+  };
+}
+
 export function parseIngredient(rawValue: string): ParsedIngredient {
-  const trimmed = rawValue.trim();
-  if (!trimmed) {
-    return {
-      label: "",
-      normalizedLabel: "",
-      quantityText: "",
-      amountValue: null,
-      measureText: "",
-    };
-  }
+  const trimmed = rawValue.trim().replace(/\s+/g, " ").replace(/^optional:\s*(.+)$/i, "$1 (optional)");
+  const first = readAmount(trimmed);
+  let amountValue: number | null = first?.value ?? null;
+  let quantityText = first?.raw ?? "";
+  let measureText = "";
+  let suffix = "";
+  let rest = trimmed.slice(quantityText.length);
 
-  const tokens = trimmed.split(/\s+/);
-  const quantityTokens: string[] = [];
-  let amountValue: number | null = null;
-  let numericTokensConsumed = 0;
-
-  while (tokens.length) {
-    const numericValue = parseNumericToken(tokens[0]);
-    if (numericValue === null) {
-      break;
-    }
-    amountValue = (amountValue ?? 0) + numericValue;
-    quantityTokens.push(tokens.shift()!);
-    numericTokensConsumed += 1;
-  }
-
-  if (amountValue !== null) {
-    while (tokens.length) {
-      const lower = tokens[0].toLowerCase();
-      if (lower === "fl" && tokens[1]?.toLowerCase() === "oz") {
-        quantityTokens.push(tokens.shift()!, tokens.shift()!);
-        continue;
-      }
-      if (lower === "fluid" && ["ounce", "ounces"].includes(tokens[1]?.toLowerCase() ?? "")) {
-        quantityTokens.push(tokens.shift()!, tokens.shift()!);
-        continue;
-      }
-      if (MEASURE_WORDS.has(lower)) {
-        quantityTokens.push(tokens.shift()!);
-        continue;
-      }
-      break;
+  if (first) {
+    const separator = rest.match(/^(?:\s*[-–—]\s*| to )/i)?.[0];
+    const end = separator && readAmount(rest.slice(separator.length));
+    if (end) {
+      quantityText += separator + end.raw;
+      amountValue = null;
+      rest = trimmed.slice(quantityText.length);
     }
 
-    while (tokens.length && tokens[0].toLowerCase() === "of") {
-      tokens.shift();
+    const tail = rest.trimStart();
+    const pack = readPackage(tail);
+    const measure = pack?.container ?? readMeasure(tail);
+    if (measure) {
+      quantityText += (pack || rest !== tail ? " " : "") + measure.raw;
+      measureText = measure.canonical;
+      suffix = pack?.suffix ?? "";
+      rest = tail.slice(pack?.length ?? measure.raw.length).replace(/^,/, "");
+    } else if (rest && rest === tail) {
+      // An unknown attached suffix may be part of the name, as in 7Up.
+      quantityText = "";
+      amountValue = null;
+      rest = trimmed;
     }
+    rest = rest.trim().replace(/^of /i, "");
   }
 
-  const labelRaw = tokens.join(" ").trim() || trimmed;
-  const label = formatLabel(labelRaw);
-  const quantityText = quantityTokens.join(" ").trim();
-  const measureTextRaw = quantityTokens
-    .slice(numericTokensConsumed)
-    .join(" ")
-    .trim();
-  const measureText = normalizeMeasureText(measureTextRaw) || measureTextRaw;
-
+  const labelRaw = rest || trimmed;
+  const label = formatLabel(shoppingLabel(labelRaw)) + suffix;
   return {
     label,
     normalizedLabel: normalizeLabel(label),
@@ -276,19 +307,96 @@ export function parseIngredient(rawValue: string): ParsedIngredient {
   };
 }
 
+type QuantitySource = Pick<QuantityEntry, "quantityText" | "amountValue"> & {
+  measureText: string | null;
+  quantityOverride?: string | null;
+};
+
+function measureGroup(measure: string) {
+  return MEASURE_CONVERSIONS[measure]?.dimension ?? `measure:${measure}`;
+}
+
+// Distinguish new per-measurement edits from old whole-item overrides even
+// when the user enters identical text for two different measurements.
+const scopedPrefix = "quantity-group:v1:";
+
+export function storedQuantityOverride(quantity: string, group?: string) {
+  const text = quantity.trim();
+  if (!text) return undefined;
+  return group && !group.startsWith("legacy:") ? scopedPrefix + text : text;
+}
+
+function overrideText(value: string) {
+  return value.startsWith(scopedPrefix) ? value.slice(scopedPrefix.length) : value;
+}
+
+// Use recipe units for identity so conversions don't move the reset target.
+// Local entry IDs differ from server IDs when offline additions are replayed.
+export function quantityGroups<T extends QuantitySource>(entries: T[]) {
+  const groups = new Map<string, T[]>();
+  const sources = entries.map(entry => {
+    if (entry.amountValue !== null) return measureGroup(normalizeMeasureText(entry.measureText ?? ""));
+    const text = entry.quantityText.trim();
+    return !text || text.toLowerCase() === "as listed" ? "unmeasured" : `text:${text}`;
+  });
+  // Older clients copied one whole-item edit across every measurement.
+  // Count it once, and let reset recover all original measurements.
+  const overrides = new Map<string, Set<string>>();
+  entries.forEach(({ quantityOverride }, index) => {
+    if (!quantityOverride || quantityOverride.startsWith(scopedPrefix)) return;
+    const keys = overrides.get(quantityOverride) ?? new Set<string>();
+    keys.add(sources[index]);
+    overrides.set(quantityOverride, keys);
+  });
+  entries.forEach((entry, index) => {
+    let key = sources[index];
+    const override = entry.quantityOverride;
+    if (override) {
+      const keys = overrides.get(override);
+      if (keys && keys.size > 1) {
+        key = `legacy:${JSON.stringify([...keys].sort())}`;
+      } else {
+        const adjusted = splitShoppingQuantity(overrideText(override));
+        if (adjusted.value === null || measureGroup(adjusted.unit) !== key) {
+          key = `adjusted:${key}`;
+        }
+      }
+    }
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key, [entry]);
+  });
+  return groups;
+}
+
+export function shoppingQuantityParts(entries: QuantityEntry[]) {
+  return Array.from(quantityGroups(entries), ([group, sources]) => ({
+    group, ...groupSummary(sources),
+  }));
+}
+
+export function shoppingQuantity(entries: QuantityEntry[]) {
+  const parts = shoppingQuantityParts(entries);
+  const unitSummary = parts.map(part => part.unitSummary).join(" + ") || "—";
+  return parts.some(part => part.originalSummary)
+    ? { unitSummary, originalSummary: summarizeEntries(entries) }
+    : { unitSummary };
+}
+
 // An override covers all entries present at edit time. Later additions
 // still contribute to the total until the next edit or reset.
-export function shoppingQuantity(entries: QuantityEntry[]) {
+function groupSummary(entries: QuantityEntry[]) {
   const override = entries.find((entry) => entry.quantityOverride)?.quantityOverride;
   const original = summarizeEntries(entries);
   if (!override) return { unitSummary: original };
 
-  const parsed = parseIngredient(override);
+  const text = overrideText(override);
+  const parsed = splitShoppingQuantity(text);
   const adjusted = {
     id: entries[0].id,
-    quantityText: override,
-    amountValue: parsed.amountValue,
-    measureText: parsed.measureText,
+    quantityText: text,
+    amountValue: parsed.value,
+    measureText: parsed.unit,
   };
   return {
     originalSummary: original,
@@ -299,185 +407,173 @@ export function shoppingQuantity(entries: QuantityEntry[]) {
   };
 }
 
+export function removeItemFromState(
+  state: ShoppingListState,
+  key: string,
+  group?: string
+): ShoppingListState {
+  const record = state[key];
+  if (!record) return state;
+  if (group !== undefined) {
+    const selected = quantityGroups(record.entries).get(group);
+    if (!selected) return state;
+    const removed = new Set(selected);
+    const entries = record.entries.filter(entry => !removed.has(entry));
+    if (entries.length) return { ...state, [key]: { ...record, entries } };
+  }
+  const next = { ...state };
+  delete next[key];
+  return next;
+}
+
 export function applyQuantityOverrideToState(
   state: ShoppingListState,
   key: string,
-  quantity: string
+  quantity: string,
+  group?: string
 ): ShoppingListState {
   const record = state[key];
-  const quantityOverride = quantity.trim() || undefined;
-  if (!record || record.entries.every((entry) => entry.quantityOverride === quantityOverride)) {
+  const quantityOverride = storedQuantityOverride(quantity, group);
+  if (!record) return state;
+  const targets = group === undefined ? record.entries : quantityGroups(record.entries).get(group);
+  if (!targets || targets.every((entry) => entry.quantityOverride === quantityOverride)) {
     return state;
   }
+  const selected = new Set(targets);
   return {
     ...state,
     [key]: {
       ...record,
-      entries: record.entries.map((entry) => ({ ...entry, quantityOverride })),
+      entries: record.entries.map(entry =>
+        selected.has(entry) ? { ...entry, quantityOverride } : entry
+      ),
     },
   };
 }
 
 export function summarizeEntries(entries: QuantityEntry[]): string {
   if (!entries.length) return "—";
-  if (entries.length === 1) {
-    const [entry] = entries;
-    if (entry.quantityText.trim()) return entry.quantityText;
-    return entry.amountValue !== null
-      ? formatQuantity(entry.amountValue, entry.measureText)
-      : "As listed";
-  }
-  const measuredEntries = entries.filter((entry) => entry.amountValue !== null);
-  const firstMeasure = normalizeMeasureText(
-    measuredEntries[0]?.measureText || ""
-  );
-  const firstConversion = MEASURE_CONVERSIONS[firstMeasure];
-  const canAggregate =
-    measuredEntries.length === entries.length &&
-    measuredEntries.every((entry) => {
-      const measure = normalizeMeasureText(entry.measureText);
-      if (measure === firstMeasure) return true;
-      const conversion = MEASURE_CONVERSIONS[measure];
-      return Boolean(firstConversion && conversion && conversion.dimension === firstConversion.dimension);
-    });
-
-  if (canAggregate) {
-    const totalInBaseUnits = measuredEntries.reduce((sum, entry) => {
-      const measure = normalizeMeasureText(entry.measureText);
-      const conversion = MEASURE_CONVERSIONS[measure];
-      return (
-        sum + (entry.amountValue ?? 0) * (conversion?.baseUnits ?? 1)
-      );
-    }, 0);
-    if (firstConversion) {
-      return formatShoppingQuantity(totalInBaseUnits, firstConversion.dimension);
-    }
-    return formatQuantity(totalInBaseUnits, firstMeasure);
-  }
-
-  type SummaryPart = {
-    order: number;
-    key: string;
-    measure: string;
-    totalInBaseUnits: number;
-    entryCount: number;
-    originalQuantityText?: string;
-    text?: string;
+  type NumericPart = {
+    amounts: Map<string, number>;
+    original: string;
+    count: number;
   };
-  const parts: SummaryPart[] = [];
-  const numericParts = new Map<string, SummaryPart>();
-  const seenText = new Set<string>();
+  const parts: (NumericPart | string)[] = [];
+  const groups = new Map<string, NumericPart>();
+  let hasUnmeasured = false;
 
-  entries.forEach((entry, order) => {
-    if (entry.amountValue !== null) {
-      const measure = normalizeMeasureText(entry.measureText);
-      const conversion = MEASURE_CONVERSIONS[measure];
-      const key = conversion
-        ? `dimension:${conversion.dimension}`
-        : `measure:${measure}`;
-      let part = numericParts.get(key);
-      if (!part) {
-        part = {
-          order,
-          key,
-          measure,
-          totalInBaseUnits: 0,
-          entryCount: 0,
-          originalQuantityText: entry.quantityText,
-        };
-        numericParts.set(key, part);
-        parts.push(part);
+  for (const entry of entries) {
+    const original = entry.quantityText.trim();
+    if (entry.amountValue === null) {
+      // Each range is a separate contribution. Only collapse empty placeholders.
+      if (!original || original.toLowerCase() === "as listed") {
+        if (!hasUnmeasured) parts.push("As listed");
+        hasUnmeasured = true;
+      } else {
+        parts.push(original);
       }
-      part.totalInBaseUnits +=
-        entry.amountValue * (conversion?.baseUnits ?? 1);
-      if (conversion?.dimension === "weight" && ["gram", "kilogram"].includes(measure)) {
-        part.measure = measure;
-      }
-      part.entryCount += 1;
-      return;
+      continue;
     }
 
-    const text = entry.quantityText || "As listed";
-    const normalizedText = text.trim().toLowerCase();
-    if (seenText.has(normalizedText)) {
-      return;
+    const measure = normalizeMeasureText(entry.measureText);
+    const key = measureGroup(measure);
+    let part = groups.get(key);
+    if (!part) {
+      part = { amounts: new Map(), original, count: 0 };
+      groups.set(key, part);
+      parts.push(part);
     }
-    seenText.add(normalizedText);
-    parts.push({
-      order,
-      key: `text:${normalizedText}`,
-      measure: "",
-      totalInBaseUnits: 0,
-      entryCount: 0,
-      text,
-    });
-  });
+    part.amounts.set(measure, (part.amounts.get(measure) ?? 0) + entry.amountValue);
+    part.count++;
+  }
 
   return parts
-    .sort((a, b) => a.order - b.order)
     .map((part) => {
-      if (part.text !== undefined) return part.text;
-      if (part.entryCount === 1 && part.originalQuantityText) {
-        return part.originalQuantityText;
-      }
-      const conversion = MEASURE_CONVERSIONS[part.measure];
-      return conversion
-        ? formatShoppingQuantity(part.totalInBaseUnits, conversion.dimension)
-        : formatQuantity(part.totalInBaseUnits, part.measure);
+      if (typeof part === "string") return part;
+      if (part.count === 1 && part.original) return part.original;
+      return formatShoppingQuantity(part.amounts);
     })
     .join(" + ");
 }
 
+function convertibleTotal(summary: string) {
+  let dimension: MeasureConversion["dimension"] | undefined;
+  let total = 0;
+  for (const part of summary.split("+")) {
+    const { unit, value } = splitShoppingQuantity(part);
+    const conversion = MEASURE_CONVERSIONS[unit];
+    if (value === null || !conversion || (dimension && conversion.dimension !== dimension)) {
+      return null;
+    }
+    dimension = conversion.dimension;
+    total += value * conversion.baseUnits;
+  }
+  return { total, dimension };
+}
+
+// Unmeasured items can be assigned a first unit. Once set, keep changes
+// within the same dimension. Counts such as cans have no equivalent units.
+export function getEditableMeasureOptions(unit: string) {
+  if (!unit) return MEASURE_OPTIONS;
+  const group = measureGroup(normalizeMeasureText(unit));
+  return MEASURE_OPTIONS.filter(option => measureGroup(option.value) === group);
+}
+
+export function getUnitChangeOptions(summary: string) {
+  const { amount, unit, value } = splitShoppingQuantity(summary);
+  if (!unit) return [];
+  return getEditableMeasureOptions(unit)
+    .filter(option => option.value !== unit)
+    .map(option => ({
+      value: option.value,
+      summary: amount + " " + getMeasureDisplay(option.value, value ?? 2),
+    }));
+}
+
 export function getConvertibleMeasureOptions(summary: string) {
-  const parts = summary.split("+").map((part) => parseIngredient(part.trim()));
-  if (!parts.length || parts.some((part) => part.amountValue === null)) return [];
-  const conversions = parts.map((part) => MEASURE_CONVERSIONS[normalizeMeasureText(part.measureText)]);
-  const dimension = conversions[0]?.dimension;
-  if (!dimension || conversions.some((conversion) => conversion?.dimension !== dimension)) return [];
-  return MEASURE_OPTIONS.filter((option) => MEASURE_CONVERSIONS[option.value]?.dimension === dimension);
+  const result = convertibleTotal(summary);
+  if (!result) return [];
+  return MEASURE_OPTIONS.filter((option) => MEASURE_CONVERSIONS[option.value]?.dimension === result.dimension);
 }
 
 export function convertQuantitySummary(summary: string, targetMeasure: string) {
-  const targetConversion = MEASURE_CONVERSIONS[normalizeMeasureText(targetMeasure)];
-  if (!targetConversion) return null;
-  const parts = summary.split("+").map((part) => parseIngredient(part.trim()));
-  if (!parts.length) return null;
-  let totalInBaseUnits = 0;
-  for (const part of parts) {
-    const conversion = MEASURE_CONVERSIONS[normalizeMeasureText(part.measureText)];
-    if (part.amountValue === null || !conversion || conversion.dimension !== targetConversion.dimension) {
-      return null;
-    }
-    totalInBaseUnits += part.amountValue * conversion.baseUnits;
-  }
-  const result = totalInBaseUnits / targetConversion.baseUnits;
+  const target = normalizeMeasureText(targetMeasure);
+  const conversion = MEASURE_CONVERSIONS[target];
+  const result = convertibleTotal(summary);
+  if (!result || !conversion || result.dimension !== conversion.dimension) return null;
+  return formatTotal(result.total / conversion.baseUnits, target);
+}
+
+function formatTotal(result: number, targetMeasure: string) {
   // Small conversions such as a teaspoon to gallons must not round to zero.
   if (result > 0 && result < 0.1) {
     const digits = Math.min(20, 2 - Math.floor(Math.log10(result)));
     return `${Number(result.toPrecision(3)).toFixed(digits).replace(/0+$/, "")} ${getMeasureDisplay(targetMeasure, result)}`;
   }
-  return formatQuantity(result, normalizeMeasureText(targetMeasure));
+  return formatQuantity(Math.round((result + 1e-9) * 100) / 100, targetMeasure);
 }
 
-function formatShoppingQuantity(totalInBaseUnits: number, dimension: MeasureConversion["dimension"]) {
-  if (dimension === "weight") {
-    const measure = totalInBaseUnits >= MEASURE_CONVERSIONS.pound!.baseUnits ? "pound" : "ounce";
-    const value = totalInBaseUnits / MEASURE_CONVERSIONS[measure]!.baseUnits;
-    return formatQuantity(Math.round((value + 1e-9) * 100) / 100, measure);
+function formatShoppingQuantity(amounts: Map<string, number>) {
+  const [[measure, amount]] = amounts;
+  if (amounts.size === 1) return formatTotal(amount, measure);
+
+  // Mixed units in a group are always convertible. Prefer a unit from the
+  // recipes, keeping the US convention for mixed-system shopping totals.
+  let total = 0;
+  for (const [unit, value] of amounts) {
+    total += value * MEASURE_CONVERSIONS[unit]!.baseUnits;
   }
-  const measure = totalInBaseUnits >= MEASURE_CONVERSIONS.gallon!.baseUnits
-    ? "gallon"
-    : totalInBaseUnits >= MEASURE_CONVERSIONS.quart!.baseUnits
-      ? "quart"
-      : totalInBaseUnits >= MEASURE_CONVERSIONS.pint!.baseUnits
-        ? "pint"
-        : totalInBaseUnits >= MEASURE_CONVERSIONS.cup!.baseUnits / 4
-          ? "cup"
-          : totalInBaseUnits >= MEASURE_CONVERSIONS.tablespoon!.baseUnits
-            ? "tablespoon"
-            : "teaspoon";
-  const value = totalInBaseUnits / MEASURE_CONVERSIONS[measure]!.baseUnits;
-  return formatQuantity(Math.round((value + 1e-9) * 100) / 100, measure);
+  const target = [
+    "gallon", "quart", "pint", "cup", "tablespoon", "teaspoon", "fluid ounce",
+    "pound", "ounce", "kilogram", "liter",
+  ].find((unit) => amounts.has(unit))!;
+  const value = total / MEASURE_CONVERSIONS[target]!.baseUnits;
+  const rounded = Number(value.toFixed(2));
+  // Keep the smaller metric unit if rounding would discard part of the total.
+  if ((target === "kilogram" || target === "liter") && Math.abs(value - rounded) > 1e-9) {
+    return formatTotal(total, target === "kilogram" ? "gram" : "milliliter");
+  }
+  return formatTotal(value, target);
 }
 
 export function collectSourceTitles(
@@ -494,7 +590,7 @@ export function collectSourceTitles(
 
 export function normalizeMeasureText(value: string) {
   if (!value) return "";
-  const trimmed = value.trim().toLowerCase();
+  const trimmed = value.trim().toLowerCase().replace(/\./g, "");
   if (MEASURE_LOOKUP[trimmed]) return MEASURE_LOOKUP[trimmed].canonical;
   return trimmed
     .split(/\s+/)
@@ -518,13 +614,8 @@ export function getMeasureDisplay(value: string, quantity: number) {
 }
 
 function formatLabel(value: string) {
-  return value
-    .split(/\s+/)
-    .map((segment) =>
-      segment ? segment[0].toUpperCase() + segment.slice(1) : ""
-    )
-    .join(" ")
-    .trim();
+  // Preserve parenthesized package units when an item is added back from its label.
+  return value.replace(/\([^()]*\)|\S+/g, (word) => word[0].toUpperCase() + word.slice(1));
 }
 
 function singularizeToken(token: string) {
@@ -555,24 +646,6 @@ function singularizeToken(token: string) {
   return token;
 }
 
-function parseNumericToken(token: string): number | null {
-  if (UNICODE_FRACTIONS[token]) {
-    return UNICODE_FRACTIONS[token];
-  }
-  if (/^\d+$/.test(token)) {
-    return Number(token);
-  }
-  if (/^\d*\.\d+$/.test(token)) {
-    return Number(token);
-  }
-  if (/^\d+\/\d+$/.test(token)) {
-    const [numerator, denominator] = token.split("/").map(Number);
-    if (!denominator) return null;
-    return numerator / denominator;
-  }
-  return null;
-}
-
 export function formatQuantity(value: number, measureText: string) {
   const rounded = Number(value.toFixed(2));
   const base = Number.isInteger(rounded)
@@ -599,7 +672,8 @@ export function addIngredientsToState(
   state: ShoppingListState,
   ingredients: IncomingIngredient[],
   createId: () => string,
-  position: "start" | "end" = "start"
+  position: "start" | "end" = "start",
+  restoreMeasurement = false
 ): ShoppingListState {
   if (!ingredients.length) {
     return state;
@@ -624,16 +698,14 @@ export function addIngredientsToState(
     };
     const existing = next[key];
     if (existing) {
-      const entries =
-        existing.crossedOffAt != null
-          ? [entry]
-          : [...existing.entries, entry];
+      // Undo must not replace other measurements on a completed item.
+      const restart = existing.crossedOffAt != null && !restoreMeasurement;
       next[key] = {
         ...existing,
         label: parsed.label,
-        entries,
-        order: existing.crossedOffAt != null ? prependCursor-- : existing.order,
-        crossedOffAt: null,
+        entries: restart ? [entry] : [...existing.entries, entry],
+        order: restart ? prependCursor-- : existing.order,
+        crossedOffAt: restoreMeasurement ? existing.crossedOffAt : null,
       };
     } else {
       const assignedOrder =
@@ -682,18 +754,67 @@ export function splitShoppingQuantity(summary: string) {
   const text = summary.trim().replace(/\s+/g, " ");
   const parsed = parseIngredient(text);
   if (
-    parsed.amountValue === null ||
+    !text ||
     parsed.quantityText !== text ||
     (parsed.measureText && !MEASURE_OPTIONS.some(({ value }) => value === parsed.measureText))
   ) {
     return { amount: text, unit: "", unitLabel: "", value: null };
   }
-  const tokens = text.split(" ");
-  const index = tokens.findIndex((token) => parseNumericToken(token) === null);
+  // A range has no single numeric value, but its unit is still known.
+  const amount = parsed.measureText
+    ? text.replace(/\s*(?:(?:fl\.?|fluid) )?[a-z]+\.?$/i, "")
+    : text;
   return {
-    amount: index < 0 ? text : tokens.slice(0, index).join(" "),
+    amount,
     unit: parsed.measureText,
-    unitLabel: index < 0 ? "" : tokens.slice(index).join(" "),
+    unitLabel: text.slice(amount.length).trim(),
     value: parsed.amountValue,
   };
+}
+
+const metricMeasures = new Set(["gram", "kilogram", "liter", "milliliter"]);
+
+// Totals are rounded to hundredths. Match only a known fraction or its
+// two-decimal representation, never the nearest fraction unconditionally.
+function matchesDisplayValue(value: number, candidate: number) {
+  return Math.abs(value - candidate) < 1e-9 ||
+    value === Math.round(candidate * 100) / 100;
+}
+
+function kitchenFraction(value: number) {
+  const whole = Math.floor(value);
+  for (const [symbol, fraction] of Object.entries(UNICODE_FRACTIONS)) {
+    if (matchesDisplayValue(value, whole + fraction)) {
+      return (whole ? String(whole) : "") + symbol;
+    }
+  }
+  return null;
+}
+
+export function displayAmount(value: number, unit: string, fallback: string) {
+  if (metricMeasures.has(unit)) return fallback;
+  return kitchenFraction(value) ?? fallback;
+}
+
+// Display only. Editors, conversions, storage and undo use the source summary.
+export function displayShoppingQuantity(summary: string) {
+  const { amount, unit, unitLabel, value } = splitShoppingQuantity(summary);
+  let shown = amount;
+  let label = unitLabel;
+  if (value !== null) {
+    shown = displayAmount(value, unit, amount);
+    if (value < 1 && label.toLowerCase() === unit + "s" && kitchenFraction(value)) label = unit;
+  } else if (unit && !metricMeasures.has(unit)) {
+    const start = readAmount(amount);
+    if (start) {
+      const rest = amount.slice(start.raw.length);
+      const separator = rest.match(/^(?:\s*[-–—]\s*| to )/i)?.[0];
+      const end = separator && readAmount(rest.slice(separator.length));
+      if (end) {
+        shown = displayAmount(start.value, unit, start.raw) + separator +
+          displayAmount(end.value, unit, end.raw);
+      }
+    }
+  }
+  return { amount: shown, unitLabel: label, summary: [shown, label].filter(Boolean).join(" ") };
 }

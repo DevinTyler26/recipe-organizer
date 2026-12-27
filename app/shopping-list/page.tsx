@@ -36,6 +36,8 @@ import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { useShoppingList } from "@/components/shopping-list-context";
 import { useToast } from "@/components/toast-provider";
 import {
+  displayShoppingQuantity,
+  quantityGroups,
   type IncomingIngredient,
   type QuantityEntry,
   type ShoppingListItem,
@@ -493,23 +495,26 @@ export default function ShoppingListPage() {
   );
 
   const handleDeleteItem = useCallback(
-    (item: ShoppingListItem) => {
-      const ownerId = item.ownerId;
-      captureOwnerOrder(ownerId, item.storageKey);
-      const entrySnapshots = getEntriesForItem(item.storageKey, ownerId);
-      const undoPayload =
-        entrySnapshots && entrySnapshots.length
-          ? entriesToUndoIngredients(item.label, entrySnapshots)
-          : fallbackUndoIngredient(item);
-      const undoIngredients = undoPayload.map((ingredient) => ({
-        ...ingredient,
-      }));
-      removeItem(item.storageKey, ownerId);
-      showToast(`${item.label} removed`, "error", {
+    (item: ShoppingListItem, part?: ShoppingListItem["quantities"][number]) => {
+      const { ownerId, storageKey, label } = item;
+      const entries = getEntriesForItem(storageKey, ownerId) ?? [];
+      const removed = part ? quantityGroups(entries).get(part.group) : entries;
+      if (!removed?.length && part) return;
+      const removesRow = !part || item.quantities.length === 1;
+      if (removesRow) captureOwnerOrder(ownerId, storageKey);
+      const undoIngredients = removed?.length
+        ? entriesToUndoIngredients(label, removed)
+        : fallbackUndoIngredient(item);
+      removeItem(storageKey, ownerId, part?.group);
+      const message = removesRow ? `${label} removed` : `Removed ${displayShoppingQuantity(part.unitSummary).summary} from ${label}`;
+      showToast(message, "info", {
         actionLabel: "Undo",
         onClick: () => {
-          addItems(undoIngredients, ownerId);
-          restoreOwnerOrder(ownerId, item.storageKey);
+          addItems(undoIngredients, ownerId, { ignorePantry: true, restoreMeasurement: Boolean(part) });
+          if (removesRow) {
+            if (part && item.crossedOffAt != null) setCrossedOff(storageKey, true, ownerId);
+            restoreOwnerOrder(ownerId, storageKey);
+          }
         },
       });
     },
@@ -519,6 +524,7 @@ export default function ShoppingListPage() {
       getEntriesForItem,
       removeItem,
       restoreOwnerOrder,
+      setCrossedOff,
       showToast,
     ]
   );
@@ -915,12 +921,18 @@ export default function ShoppingListPage() {
               >
                 {item.label}
               </p>
-              <QuantityPill
-                key={layoutKey}
-                item={item}
-                highlighted={isQuantityHighlighted}
-                onSave={(value) => updateQuantity(item.storageKey, value, item.ownerId)}
-              />
+              <div className="flex flex-wrap items-start gap-1.5">
+                {item.quantities.map((part) => (
+                  <QuantityPill
+                    key={part.group}
+                    item={item}
+                    part={part}
+                    highlighted={isQuantityHighlighted}
+                    onRemove={() => handleDeleteItem(item, part)}
+                    onSave={(value) => updateQuantity(item.storageKey, value, part.group, item.ownerId)}
+                  />
+                ))}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               {!isCrossed && resolvedHandleProps && (
