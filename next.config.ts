@@ -40,16 +40,10 @@ const runtimeCaching: RuntimeCachingEntry[] = [
     urlPattern: ({ url }: { url: URL }) =>
       url.origin === self.location.origin &&
       url.pathname.startsWith("/api/shopping-list"),
-    handler: "NetworkFirst",
+    // The provider maintains the optimistic offline copy. A stale worker
+    // response must never replace it after a write or reconnect.
+    handler: "NetworkOnly",
     method: "GET",
-    options: {
-      cacheName: "shopping-list-api",
-      networkTimeoutSeconds: 3,
-      expiration: {
-        maxEntries: 32,
-        maxAgeSeconds: 5 * 60,
-      },
-    },
   },
 ];
 

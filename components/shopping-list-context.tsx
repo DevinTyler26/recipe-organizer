@@ -10,6 +10,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { changedShoppingItems } from "@/lib/shopping-list-highlights";
+import { ShoppingListSync } from "@/lib/shopping-list-sync";
 import { matchPantry, pantryLookup } from "@/lib/pantry-matching";
 import { useSession } from "next-auth/react";
 
@@ -37,8 +39,6 @@ const OFFLINE_MUTATION_CACHE_KEY = "recipe-organizer-offline-mutations";
 const SHOPPING_LIST_QUEUE_MESSAGE = "SHOPPING_LIST_QUEUE_UPDATE";
 const SHOPPING_LIST_SYNC_COMPLETE_MESSAGE = "SHOPPING_LIST_SYNC_COMPLETED";
 const SHOPPING_LIST_SYNC_TAG = "shopping-list-offline-sync";
-const SHOPPING_LIST_QUEUE_CACHE_NAME = "shopping-list-offline-queue";
-const SHOPPING_LIST_QUEUE_REQUEST_URL = "/__shopping-list-offline-queue";
 
 const getSelectedOwnerStorageKey = (userId: string | null) =>
   `${SELECTED_OWNER_STORAGE_KEY}:${userId ?? "guest"}`;
@@ -111,7 +111,7 @@ type ExternalListUpdateNotice = {
   isSelf: boolean;
 };
 
-type OfflineMutation =
+type OfflineMutation = { mutationId?: string } & (
   | {
       kind: "ADD_ITEMS";
       ownerId: string;
@@ -135,17 +135,12 @@ type OfflineMutation =
       ownerId: string;
       label: string;
       crossedOffAt: number | null;
-    };
+    }
+);
 
 type RemoteMutationResult =
   | { success: true }
   | { success: false; error: Error };
-
-type DeferredRemoteMutation = {
-  operation: OfflineMutation;
-  ownerScope?: string | null;
-  resolve: (result: RemoteMutationResult) => void;
-};
 
 export type ShoppingListListMeta = {
   ownerId: string;
@@ -196,17 +191,6 @@ const LOCAL_OWNER_ID = "local";
 const LOCAL_LIST_LABEL = "This device";
 const REMOTE_SYNC_INTERVAL_MS = 12_000;
 const MUTATION_NOTICE_GRACE_MS = 10_000;
-const COLLAB_UPDATE_DELAY_MS = 5_000;
-const COLLAB_UPDATE_JITTER_MS = 2_000;
-const MIN_DEFERRED_MUTATION_DELAY_MS = 7_000;
-const MAX_DEFERRED_MUTATION_DELAY_MS = 9_000;
-
-const getDeferredMutationDelay = () =>
-  MIN_DEFERRED_MUTATION_DELAY_MS +
-  Math.floor(
-    Math.random() *
-      (MAX_DEFERRED_MUTATION_DELAY_MS - MIN_DEFERRED_MUTATION_DELAY_MS)
-  );
 
 export function ShoppingListProvider({ children }: { children: ReactNode }) {
   const { data: session, status } = useSession();
@@ -258,9 +242,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   const queueItemHighlights = useCallback(
     (ownerId: string, labels: string[]) => {
       if (!labels.length) return;
-      const scopedKeys = labels.map(
-        (label) => `${ownerId}::${normalizeLabel(label)}`
-      );
+      const scopedKeys = labels.map((key) => `${ownerId}::${key}`);
       setHighlightedItemKeys((current) =>
         Array.from(new Set([...current, ...scopedKeys]))
       );
@@ -289,7 +271,9 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   const pantryOwnerIdRef = useRef<string | null>(null);
   const [isRemote, setIsRemote] = useState(false);
   const [hasSyncedRemoteLists, setHasSyncedRemoteLists] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [loadingLists, setLoadingLists] = useState(false);
+  const [writes, setWrites] = useState(0);
+  const isSyncing = loadingLists || writes > 0;
   const [selectedOwnerId, setSelectedOwnerId] = useState<string | null>(null);
   const [hasLoadedStoredSelection, setHasLoadedStoredSelection] =
     useState(false);
@@ -297,38 +281,28 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   const [externalUpdateNotice, setExternalUpdateNotice] =
     useState<ExternalListUpdateNotice | null>(null);
   const listSignatureRef = useRef<Map<string, string>>(new Map());
-  const pendingOwnerMutationsRef = useRef<Map<string, number>>(new Map());
+  const [sync] = useState(() => new ShoppingListSync());
+  const flushingOffline = useRef(false);
   const recentMutationRef = useRef<Map<string, number>>(new Map());
-  const deferredMutationsRef = useRef<DeferredRemoteMutation[]>([]);
-  const deferredFlushTimerRef = useRef<number | null>(null);
   const hasPrimedListSignaturesRef = useRef(false);
   const offlineMutationsRef = useRef<OfflineMutation[]>([]);
   const offlineQueueHydratedRef = useRef(false);
-  const remoteRefreshTimerRef = useRef<number | null>(null);
-  const remoteRefreshAbortRef = useRef<(() => boolean) | null>(null);
   const persistedOwnerIdRef = useRef<string | null>(null);
 
   const commitRemoteLists = useCallback(
     (
       next: OwnerListState[] | ((current: OwnerListState[]) => OwnerListState[])
     ) => {
-      setRemoteLists((current) => {
-        const resolved =
-          typeof next === "function"
-            ? (next as (state: OwnerListState[]) => OwnerListState[])(current)
-            : next;
-        if (resolved !== current && isAuthenticated) {
-          persistRemoteListCache(resolved);
-        }
-        return resolved;
-      });
+      const current = remoteListsRef.current;
+      const resolved = typeof next === "function" ? next(current) : next;
+      if (resolved === current) return;
+      // Offline callers need the mutation result before React's next render.
+      remoteListsRef.current = resolved;
+      setRemoteLists(resolved);
+      if (isAuthenticated) persistRemoteListCache(resolved);
     },
     [isAuthenticated]
   );
-
-  useEffect(() => {
-    remoteListsRef.current = remoteLists;
-  }, [remoteLists]);
 
   useEffect(() => {
     pantryLookupRef.current = pantryLookup(pantryItems);
@@ -392,54 +366,6 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       void syncOfflineQueueWithWorker(mutations);
     },
     [syncOfflineQueueWithWorker]
-  );
-
-  const reconcileOfflineQueueWithWorker = useCallback(async () => {
-    if (typeof window === "undefined" || !("caches" in window)) {
-      return;
-    }
-    try {
-      const cache = await window.caches.open(SHOPPING_LIST_QUEUE_CACHE_NAME);
-      const snapshot = await cache.match(SHOPPING_LIST_QUEUE_REQUEST_URL);
-      if (!snapshot && offlineMutationsRef.current.length) {
-        updateOfflineQueue([]);
-      }
-    } catch (error) {
-      console.warn("Failed to reconcile offline shopping list queue", error);
-    }
-  }, [updateOfflineQueue]);
-
-  const mergeFetchedRemoteLists = useCallback(
-    (fetchedLists: OwnerListState[], fetchedAt: number) => {
-      const current = remoteListsRef.current;
-      if (!current.length) {
-        return fetchedLists;
-      }
-      const currentLookup = new Map(
-        current.map((list) => [list.ownerId, list])
-      );
-      let changed = false;
-      const merged = fetchedLists.map((list) => {
-        const lastMutation = recentMutationRef.current.get(list.ownerId);
-        if (lastMutation && lastMutation > fetchedAt) {
-          const preserved = currentLookup.get(list.ownerId);
-          if (preserved) {
-            changed = true;
-            return preserved;
-          }
-        }
-        const previous = currentLookup.get(list.ownerId);
-        if (!previous || previous.state !== list.state) {
-          changed = true;
-        }
-        return list;
-      });
-      if (merged.length !== current.length) {
-        changed = true;
-      }
-      return changed ? merged : current;
-    },
-    [recentMutationRef, remoteListsRef]
   );
 
   useEffect(() => {
@@ -610,14 +536,12 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     (lists: OwnerListState[], options?: { prime?: boolean }) => {
       if (!isAuthenticated) {
         listSignatureRef.current.clear();
-        pendingOwnerMutationsRef.current.clear();
         hasPrimedListSignaturesRef.current = false;
         setExternalUpdateNotice(null);
         return;
       }
       const prime = options?.prime ?? !hasPrimedListSignaturesRef.current;
       const signatures = listSignatureRef.current;
-      const pending = pendingOwnerMutationsRef.current;
       const seen = new Set<string>();
 
       lists.forEach((list) => {
@@ -628,7 +552,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         if (prime || !previous || previous === signature) {
           return;
         }
-        if (pending.has(list.ownerId) || hasRecentMutation(list.ownerId)) {
+        if (sync.isPending(list.ownerId) || hasRecentMutation(list.ownerId)) {
           return;
         }
         setExternalUpdateNotice({
@@ -641,7 +565,6 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       Array.from(signatures.keys()).forEach((ownerId) => {
         if (!seen.has(ownerId)) {
           signatures.delete(ownerId);
-          pending.delete(ownerId);
         }
       });
 
@@ -649,10 +572,11 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         hasPrimedListSignaturesRef.current = true;
       }
     },
-    [hasRecentMutation, isAuthenticated]
+    [hasRecentMutation, isAuthenticated, sync]
   );
 
   useEffect(() => {
+    if (status === "loading") return;
     if (!isAuthenticated) {
       offlineQueueHydratedRef.current = false;
       updateOfflineQueue([]);
@@ -666,135 +590,50 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       setIsRemote(true);
       evaluateRemoteListChanges(cachedLists, { prime: true });
     }
-    const cachedMutations = readOfflineMutationCache();
-    updateOfflineQueue(cachedMutations);
+    offlineMutationsRef.current = readOfflineMutationCache();
     offlineQueueHydratedRef.current = true;
-    void reconcileOfflineQueueWithWorker();
   }, [
     commitRemoteLists,
     evaluateRemoteListChanges,
     isAuthenticated,
-    reconcileOfflineQueueWithWorker,
+    status,
     updateOfflineQueue,
   ]);
 
-  const backgroundRefreshRemoteLists = useCallback(
-    async (options?: { shouldAbort?: () => boolean }) => {
-      if (
-        !isAuthenticated ||
-        !isClientOnline ||
-        pendingOwnerMutationsRef.current.size > 0
-      ) {
-        // Avoid clobbering optimistic changes while a mutation is in flight.
-        return;
+  useEffect(() => () => sync.invalidateReads(), [sync, currentUserId, isClientOnline]);
+
+  const refreshCollaborativeLists = useCallback(async () => {
+    if (!isAuthenticated || !isClientOnline || !navigator.onLine) return;
+    const merge = sync.startRead();
+    try {
+      const lists = await fetchRemoteLists();
+      const previous = remoteListsRef.current;
+      const merged = merge(lists, previous, offlineMutationsRef.current);
+      if (!merged) return;
+      const active = previous.find((list) => list.ownerId === persistedOwnerIdRef.current);
+      const updated = merged.find((list) => list.ownerId === active?.ownerId);
+      if (active && updated && active.state !== updated.state) {
+        // Compare with the optimistic display so a write acknowledgement does
+        // not hide a collaborator's edit made during the same refresh cycle.
+        const changes = changedShoppingItems(active.state, updated.state);
+        queueItemHighlights(active.ownerId, changes.rows);
+        queueQuantityHighlights(active.ownerId, changes.quantities);
       }
-      const shouldAbort = options?.shouldAbort;
-      try {
-        const fetchStartedAt = Date.now();
-        const lists = await fetchRemoteLists();
-        if (shouldAbort?.()) {
-          return;
-        }
-        const merged = mergeFetchedRemoteLists(lists, fetchStartedAt);
-        commitRemoteLists(merged);
-        setIsRemote(true);
-        setHasSyncedRemoteLists(true);
+      commitRemoteLists(merged);
+      setIsRemote(true);
+      setHasSyncedRemoteLists(true);
+      setSelectedOwnerId((current) => {
+        if (current && merged.some((list) => list.ownerId === current)) return current;
         const preferred = persistedOwnerIdRef.current;
-        if (
-          preferred &&
-          merged.some((list) => list.ownerId === preferred) &&
-          selectedOwnerId !== preferred
-        ) {
-          setSelectedOwnerId(preferred);
-        }
-        evaluateRemoteListChanges(merged);
-      } catch (error) {
-        if (!shouldAbort?.()) {
-          console.error("Failed to refresh shopping lists", error);
-        }
-      }
-    },
-    [
-      commitRemoteLists,
-      evaluateRemoteListChanges,
-      fetchRemoteLists,
-      mergeFetchedRemoteLists,
-      isAuthenticated,
-      isClientOnline,
-      selectedOwnerId,
-    ]
-  );
-
-  const clearScheduledRemoteRefresh = useCallback(() => {
-    if (
-      remoteRefreshTimerRef.current !== null &&
-      typeof window !== "undefined"
-    ) {
-      window.clearTimeout(remoteRefreshTimerRef.current);
+        if (preferred && merged.some((list) => list.ownerId === preferred)) return preferred;
+        return merged[0]?.ownerId ?? currentUserId ?? current;
+      });
+      evaluateRemoteListChanges(merged);
+    } catch (error) {
+      if (navigator.onLine) console.error("Failed to refresh shopping lists", error);
     }
-    remoteRefreshTimerRef.current = null;
-    remoteRefreshAbortRef.current = null;
-  }, []);
-
-  const scheduleRemoteRefresh = useCallback(
-    (options?: { immediate?: boolean; shouldAbort?: () => boolean }) => {
-      if (!isAuthenticated || !isClientOnline) {
-        return;
-      }
-      if (typeof window === "undefined" || options?.immediate) {
-        if (options?.shouldAbort && options.shouldAbort()) {
-          return;
-        }
-        clearScheduledRemoteRefresh();
-        void backgroundRefreshRemoteLists();
-        return;
-      }
-      if (remoteRefreshTimerRef.current !== null) {
-        remoteRefreshAbortRef.current = options?.shouldAbort ?? null;
-        return;
-      }
-      const jitterRange = Math.min(
-        COLLAB_UPDATE_JITTER_MS,
-        COLLAB_UPDATE_DELAY_MS
-      );
-      const jitter = jitterRange
-        ? Math.round((Math.random() * 2 - 1) * jitterRange)
-        : 0;
-      const delay = Math.max(1_000, COLLAB_UPDATE_DELAY_MS + jitter);
-      remoteRefreshAbortRef.current = options?.shouldAbort ?? null;
-      remoteRefreshTimerRef.current = window.setTimeout(() => {
-        remoteRefreshTimerRef.current = null;
-        const shouldAbort = remoteRefreshAbortRef.current;
-        remoteRefreshAbortRef.current = null;
-        if (shouldAbort?.()) {
-          return;
-        }
-        void backgroundRefreshRemoteLists();
-      }, delay);
-    },
-    [
-      backgroundRefreshRemoteLists,
-      clearScheduledRemoteRefresh,
-      isAuthenticated,
-      isClientOnline,
-    ]
-  );
-
-  useEffect(() => {
-    if (!isAuthenticated || !isClientOnline) {
-      clearScheduledRemoteRefresh();
-    }
-    return () => {
-      clearScheduledRemoteRefresh();
-    };
-  }, [clearScheduledRemoteRefresh, isAuthenticated, isClientOnline]);
-
-  const refreshCollaborativeLists = useCallback(() => {
-    if (!isAuthenticated || !isClientOnline) {
-      return Promise.resolve();
-    }
-    return backgroundRefreshRemoteLists();
-  }, [backgroundRefreshRemoteLists, isAuthenticated, isClientOnline]);
+  }, [commitRemoteLists, currentUserId, evaluateRemoteListChanges, fetchRemoteLists,
+      isAuthenticated, isClientOnline, queueItemHighlights, queueQuantityHighlights, sync]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -836,6 +675,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (!isAuthenticated) {
+      setLoadingLists(false);
       setIsRemote(false);
       setHasSyncedRemoteLists(false);
       commitRemoteLists([]);
@@ -843,85 +683,22 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       setSelectedOwnerId(LOCAL_OWNER_ID);
       persistedOwnerIdRef.current = LOCAL_OWNER_ID;
       listSignatureRef.current.clear();
-      pendingOwnerMutationsRef.current.clear();
       hasPrimedListSignaturesRef.current = false;
       setExternalUpdateNotice(null);
       return;
     }
     if (!isClientOnline) {
+      setLoadingLists(false);
       return;
     }
 
     let cancelled = false;
-    setIsSyncing(true);
-    const fetchStartedAt = Date.now();
-    fetchRemoteLists()
-      .then((lists) => {
-        if (cancelled) return;
-        const merged = mergeFetchedRemoteLists(lists, fetchStartedAt);
-        commitRemoteLists(merged);
-        setIsRemote(true);
-        setHasSyncedRemoteLists(true);
-        setSelectedOwnerId((current) => {
-          if (current && merged.some((list) => list.ownerId === current)) {
-            return current;
-          }
-          if (!hasLoadedStoredSelection) {
-            return current;
-          }
-          const preferred = persistedOwnerIdRef.current;
-          if (preferred && merged.some((list) => list.ownerId === preferred)) {
-            return preferred;
-          }
-          return merged[0]?.ownerId ?? currentUserId ?? current;
-        });
-        evaluateRemoteListChanges(merged, { prime: true });
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          console.error("Failed to fetch shopping list", error);
-          setIsRemote(false);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsSyncing(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    commitRemoteLists,
-    currentUserId,
-    evaluateRemoteListChanges,
-    fetchRemoteLists,
-    mergeFetchedRemoteLists,
-    hasLoadedStoredSelection,
-    isAuthenticated,
-    isClientOnline,
-    status,
-  ]);
-
-  useEffect(() => {
-    if (!isAuthenticated || !isClientOnline) {
-      return;
-    }
-    let cancelled = false;
-    const tick = () => {
-      if (cancelled) {
-        return;
-      }
-      scheduleRemoteRefresh({ shouldAbort: () => cancelled });
-    };
-    tick();
-    const intervalId = window.setInterval(tick, REMOTE_SYNC_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
-    };
-  }, [isAuthenticated, isClientOnline, scheduleRemoteRefresh]);
+    setLoadingLists(true);
+    void refreshCollaborativeLists().finally(() => {
+      if (!cancelled) setLoadingLists(false);
+    });
+    return () => { cancelled = true; };
+  }, [commitRemoteLists, isAuthenticated, isClientOnline, refreshCollaborativeLists, status]);
 
   useEffect(() => {
     if (typeof window === "undefined" || isAuthenticated) return;
@@ -932,158 +709,77 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     if (!isAuthenticated || !isClientOnline) {
       return;
     }
-    const handleFocus = () => {
-      scheduleRemoteRefresh();
-    };
+    const refresh = () => { void refreshCollaborativeLists(); };
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        scheduleRemoteRefresh();
-      }
+      if (document.visibilityState === "visible") refresh();
     };
-    window.addEventListener("focus", handleFocus);
+    const interval = window.setInterval(refresh, REMOTE_SYNC_INTERVAL_MS);
+    window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", handleVisibility);
+    const source = typeof EventSource === "undefined" ? null : new EventSource("/api/live");
+    if (source) source.onmessage = refresh;
     return () => {
-      window.removeEventListener("focus", handleFocus);
+      source?.close();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isAuthenticated, isClientOnline, scheduleRemoteRefresh]);
-
-  useEffect(() => {
-    if (!isAuthenticated || !isClientOnline) {
-      return;
-    }
-    const source = new EventSource("/api/live");
-    const handleMessage = () => {
-      scheduleRemoteRefresh();
-    };
-    source.onmessage = handleMessage;
-    source.onerror = (event) => {
-      console.error("Live shopping list updates connection lost", event);
-    };
-    return () => {
-      source.close();
-    };
-  }, [isAuthenticated, isClientOnline, scheduleRemoteRefresh]);
-
-  const dispatchRemoteMutationBatch = useCallback(
-    async (
-      operations: OfflineMutation[],
-      ownerScopes: string[]
-    ): Promise<RemoteMutationResult> => {
-      if (!operations.length) {
-        return { success: true } as const;
-      }
-      if (!isAuthenticated) {
-        return {
-          success: false,
-          error: new Error("You need to sign in to sync this list"),
-        } as const;
-      }
-      setIsSyncing(true);
-      try {
-        const response = await fetch("/api/shopping-list/batch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ operations }),
-        });
-        if (!response.ok) {
-          const body = (await response.json().catch(() => null)) as {
-            error?: string;
-          } | null;
-          throw new Error(body?.error ?? "Shopping list request failed");
-        }
-        scheduleRemoteRefresh();
-        ownerScopes.forEach((ownerId) => recordRecentMutation(ownerId));
-        return { success: true } as const;
-      } catch (error) {
-        console.error("Shopping list sync failed", error);
-        return {
-          success: false,
-          error:
-            error instanceof Error
-              ? error
-              : new Error("Shopping list sync failed"),
-        } as const;
-      } finally {
-        ownerScopes.forEach((ownerId) => {
-          pendingOwnerMutationsRef.current.delete(ownerId);
-        });
-        setIsSyncing(false);
-      }
-    },
-    [isAuthenticated, recordRecentMutation, scheduleRemoteRefresh]
-  );
-
-  const flushDeferredMutations = useCallback(async () => {
-    if (!deferredMutationsRef.current.length) {
-      return;
-    }
-    const pending = [...deferredMutationsRef.current];
-    deferredMutationsRef.current = [];
-    const operations = pending.map((entry) => entry.operation);
-    const ownerScopes = Array.from(
-      new Set(
-        pending
-          .map((entry) => entry.ownerScope)
-          .filter((value): value is string => Boolean(value))
-      )
-    );
-    const result = await dispatchRemoteMutationBatch(operations, ownerScopes);
-    pending.forEach((entry) => entry.resolve(result));
-  }, [dispatchRemoteMutationBatch]);
-
-  const scheduleDeferredMutationFlush = useCallback(() => {
-    if (typeof window === "undefined") {
-      void flushDeferredMutations();
-      return;
-    }
-    if (deferredFlushTimerRef.current) {
-      window.clearTimeout(deferredFlushTimerRef.current);
-    }
-    const delay = getDeferredMutationDelay();
-    deferredFlushTimerRef.current = window.setTimeout(() => {
-      deferredFlushTimerRef.current = null;
-      void flushDeferredMutations();
-    }, delay);
-  }, [flushDeferredMutations]);
-
-  const runRemoteMutation = useCallback(
-    (operation: OfflineMutation) => {
-      if (!isAuthenticated) {
-        return Promise.resolve({
-          success: false,
-          error: new Error("You need to sign in to sync this list"),
-        } as const);
-      }
-      if (operation.ownerId) {
-        pendingOwnerMutationsRef.current.set(operation.ownerId, Date.now());
-      }
-      return new Promise<RemoteMutationResult>((resolve) => {
-        deferredMutationsRef.current.push({
-          operation,
-          ownerScope: operation.ownerId,
-          resolve,
-        });
-        scheduleDeferredMutationFlush();
-      });
-    },
-    [isAuthenticated, scheduleDeferredMutationFlush]
-  );
-
-  useEffect(() => {
-    return () => {
-      if (typeof window !== "undefined" && deferredFlushTimerRef.current) {
-        window.clearTimeout(deferredFlushTimerRef.current);
-      }
-      deferredMutationsRef.current = [];
-    };
-  }, []);
+  }, [isAuthenticated, isClientOnline, refreshCollaborativeLists]);
 
   const queueOfflineMutation = useCallback(
     (mutation: OfflineMutation) => {
-      updateOfflineQueue([...offlineMutationsRef.current, mutation]);
+      updateOfflineQueue([
+        ...offlineMutationsRef.current,
+        { ...mutation, mutationId: mutation.mutationId ?? createId() },
+      ]);
     },
     [updateOfflineQueue]
+  );
+
+  const dispatchRemoteMutationBatch = useCallback(
+    async (operations: OfflineMutation[], replay = false): Promise<RemoteMutationResult> => {
+      setWrites((count) => count + 1);
+      const result = await sync.write(operations, async () => {
+        try {
+          const response = await fetch("/api/shopping-list/batch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ operations }),
+          });
+          if (!response.ok) {
+            const body = (await response.json().catch(() => null)) as {
+              error?: string;
+            } | null;
+            throw new Error(body?.error ?? "Shopping list request failed");
+          }
+          operations.forEach(({ ownerId }) => recordRecentMutation(ownerId));
+          return { success: true } as const;
+        } catch (error) {
+          if (!replay && !navigator.onLine) {
+            operations.forEach(queueOfflineMutation);
+            return { success: true } as const;
+          }
+          console.error("Shopping list sync failed", error);
+          return {
+            success: false,
+            error:
+              error instanceof Error
+                ? error
+                : new Error("Shopping list sync failed"),
+          } as const;
+        }
+      });
+      setWrites((count) => count - 1);
+      if (result.success) void refreshCollaborativeLists();
+      return result;
+    },
+    [sync, queueOfflineMutation, recordRecentMutation, refreshCollaborativeLists]
+  );
+
+  const runRemoteMutation = useCallback(
+    (operation: OfflineMutation) =>
+      dispatchRemoteMutationBatch([{ ...operation, mutationId: createId() }]),
+    [dispatchRemoteMutationBatch]
   );
 
   const applyOwnerStateMutation = useCallback(
@@ -1141,34 +837,33 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     [commitRemoteLists, currentUserId, derivedSelfDisplayName, selfListLabel]
   );
 
-  const flushOfflineMutations = useCallback(async () => {
-    if (!offlineMutationsRef.current.length) {
-      return;
-    }
-    const pending = [...offlineMutationsRef.current];
-    updateOfflineQueue([]);
-    const ownerScopes = Array.from(
-      new Set(pending.map((mutation) => mutation.ownerId))
+  const acknowledgeOfflineMutations = useCallback((ids: string[]) => {
+    const completed = new Set(ids);
+    const current = offlineMutationsRef.current;
+    const remaining = current.filter(
+      (entry) => !entry.mutationId || !completed.has(entry.mutationId)
     );
-    ownerScopes.forEach((ownerId) => {
-      pendingOwnerMutationsRef.current.set(ownerId, Date.now());
-    });
-    const result = await dispatchRemoteMutationBatch(pending, ownerScopes);
-    if (!result.success) {
-      updateOfflineQueue(pending);
-      return;
+    if (remaining.length !== current.length) updateOfflineQueue(remaining);
+  }, [updateOfflineQueue]);
+
+  const flushOfflineMutations = useCallback(async () => {
+    if (flushingOffline.current || !offlineMutationsRef.current.length) return;
+    flushingOffline.current = true;
+    try {
+      // Retain the durable queue until confirmed. A second offline period can
+      // append more edits while this batch is in flight.
+      const pending = offlineMutationsRef.current;
+      const result = await dispatchRemoteMutationBatch(pending, true);
+      if (result.success) {
+        acknowledgeOfflineMutations(pending.map((entry) => entry.mutationId!));
+      }
+    } finally {
+      flushingOffline.current = false;
     }
-    await backgroundRefreshRemoteLists();
-  }, [
-    backgroundRefreshRemoteLists,
-    dispatchRemoteMutationBatch,
-    updateOfflineQueue,
-  ]);
+  }, [acknowledgeOfflineMutations, dispatchRemoteMutationBatch]);
 
   useEffect(() => {
-    if (!isAuthenticated || !isClientOnline) {
-      return;
-    }
+    if (!isAuthenticated || !isClientOnline || !navigator.onLine) return;
     void flushOfflineMutations();
   }, [flushOfflineMutations, isAuthenticated, isClientOnline]);
 
@@ -1180,14 +875,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       if (event.data?.type !== SHOPPING_LIST_SYNC_COMPLETE_MESSAGE) {
         return;
       }
-      updateOfflineQueue([]);
-      void backgroundRefreshRemoteLists();
+      acknowledgeOfflineMutations(event.data.payload?.mutationIds ?? []);
+      void refreshCollaborativeLists();
     };
     navigator.serviceWorker.addEventListener("message", handleMessage);
     return () => {
       navigator.serviceWorker.removeEventListener("message", handleMessage);
     };
-  }, [backgroundRefreshRemoteLists, updateOfflineQueue]);
+  }, [acknowledgeOfflineMutations, refreshCollaborativeLists]);
 
   const resolveOwnerId = useCallback(
     (override?: string | null) => {
@@ -1243,7 +938,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           localStore,
           ingredients
         );
-        queueItemHighlights(LOCAL_OWNER_ID, alreadyListedLabels);
+        queueItemHighlights(LOCAL_OWNER_ID, alreadyListedLabels.map(normalizeLabel));
         queueQuantityHighlights(
           LOCAL_OWNER_ID,
           findNumericQuantityChangeKeys(localStore, ingredients)
@@ -1277,7 +972,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           localStore,
           ingredients
         );
-        queueItemHighlights(targetOwnerId, alreadyListedLabels);
+        queueItemHighlights(targetOwnerId, alreadyListedLabels.map(normalizeLabel));
         queueQuantityHighlights(
           targetOwnerId,
           findNumericQuantityChangeKeys(localStore, ingredients)
@@ -1304,7 +999,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         existingState,
         filtered
       );
-      queueItemHighlights(targetOwnerId, alreadyListedLabels);
+      queueItemHighlights(targetOwnerId, alreadyListedLabels.map(normalizeLabel));
       queueQuantityHighlights(
         targetOwnerId,
         findNumericQuantityChangeKeys(existingState, filtered)
@@ -1673,53 +1368,36 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const previousLists = remoteLists;
-      commitRemoteLists((current) =>
-        current.map((list) => {
-          if (list.ownerId !== targetOwnerId) {
-            return list;
-          }
-          const nextState = applyQuantityOverrideToState(
-            list.state,
-            key,
-            quantityText,
-            group
-          );
-          if (nextState === list.state) {
-            return list;
-          }
-          return { ...list, state: nextState };
-        })
+      const currentItem = () =>
+        remoteListsRef.current.find((list) => list.ownerId === targetOwnerId)?.state[key];
+      const previous = currentItem();
+      applyOwnerStateMutation(targetOwnerId, (state) =>
+        applyQuantityOverrideToState(state, key, quantityText, group)
       );
-
-      // Quantity edits are explicit form submissions. Persist them immediately
-      // so the editor can close as soon as the server has stored the new unit.
-      const result = await dispatchRemoteMutationBatch(
-        [
-          {
-            kind: "UPDATE_QUANTITY",
-            ownerId: targetOwnerId,
-            label: key,
-            quantity: quantityText,
-            group,
-          },
-        ],
-        [targetOwnerId]
-      );
+      const optimistic = currentItem();
+      const result = await runRemoteMutation({
+        kind: "UPDATE_QUANTITY",
+        ownerId: targetOwnerId,
+        label: key,
+        quantity: quantityText,
+        group,
+      });
 
       if (!result.success) {
-        commitRemoteLists(previousLists);
+        if (previous && optimistic) {
+          applyOwnerStateMutation(targetOwnerId, (state) =>
+            state[key] === optimistic ? { ...state, [key]: previous } : state
+          );
+        }
         throw result.error;
       }
     },
     [
       applyOwnerStateMutation,
-      commitRemoteLists,
-      dispatchRemoteMutationBatch,
+      runRemoteMutation,
       isAuthenticated,
       isClientOnline,
       queueOfflineMutation,
-      remoteLists,
       resolveOwnerId,
     ]
   );
@@ -2435,7 +2113,12 @@ function readOfflineMutationCache(): OfflineMutation[] {
       return [];
     }
     return parsed
-      .map((entry) => hydrateOfflineMutation(entry))
+      .map((entry) => {
+        const mutation = hydrateOfflineMutation(entry);
+        if (!mutation) return null;
+        mutation.mutationId = typeof entry.mutationId === "string" ? entry.mutationId : createId();
+        return mutation;
+      })
       .filter((entry): entry is OfflineMutation => Boolean(entry));
   } catch (error) {
     console.warn("Failed to parse offline shopping list queue", error);
@@ -2471,7 +2154,7 @@ function hydrateOfflineMutation(value: unknown): OfflineMutation | null {
       if (!ingredients.length) {
         return null;
       }
-      return { kind: "ADD_ITEMS", ownerId, ingredients, restoreMeasurement: record.restoreMeasurement === true };
+      return { kind: "ADD_ITEMS", ownerId, ingredients, position: record.position === "end" ? "end" : "start", restoreMeasurement: record.restoreMeasurement === true };
     }
     case "REMOVE_MEASUREMENT": {
       const { label, group } = record;

@@ -1,16 +1,18 @@
 # App backlog
 
-## Shared shopping lists stay stale while open
+## Shared shopping lists stay stale while open — Resolved
 
 **Reported** — A collaborator adds an item. It appears only after leaving the list and returning.
 
-**Test evidence** — With synthetic users and an isolated PGlite database, the owner saw the collaborator's additions on a fresh GET. This verifies persistence and readback only. Live refresh with two signed-in devices still needs testing.
+**Fix** — Writes now run in order without the 7–9 second delay. Open lists refresh directly on each three-second `/api/live` pulse and on reconnect. Pending edits protect only the affected list. Older responses cannot overwrite newer totals, and retrying an addition does not duplicate it.
+
+**Verified** — Two signed-in test accounts saw new items and quantity changes in both directions within one refresh cycle. In standalone Chrome with an active service worker, the collaborator added 4 cups offline while the owner added 1 cup to the same 5-cup item. Both screens showed 10 cups after reconnecting, with no duplicate entries. New rows and changed quantities highlighted for two seconds.
+
+**Coverage** — The installed-app test used a phone-sized Chrome window on macOS. A physical iPhone installation remains unverified.
 
 **Reproduce** — Open the same list on two signed-in devices. Keep the first device on the list while the second adds an item, then adds a quantity to an existing item. Repeat with the owner and collaborator reversed, and after reconnecting.
 
 **Done when** — Both devices show the correct totals within one refresh cycle without navigation or manual reload. Pending local changes survive and no entries are duplicated.
-
-**Investigation** — Compare the open client's `/api/live` events, periodic shopping-list GET responses, and rendered state. Check delayed refresh scheduling and pending mutations in `components/shopping-list-context.tsx`. Test the installed app as well as a browser.
 
 ## Recipe cards overflow mobile screens
 

@@ -61,7 +61,7 @@ async function flushShoppingListQueue() {
   clients.forEach((client) => {
     client.postMessage({
       type: SHOPPING_LIST_SYNC_COMPLETE_MESSAGE,
-      payload: { mutationCount: mutations.length },
+      payload: { mutationIds: mutations.map((entry) => entry.mutationId) },
     });
   });
 }
