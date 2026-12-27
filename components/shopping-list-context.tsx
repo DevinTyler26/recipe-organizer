@@ -610,7 +610,9 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       const previous = remoteListsRef.current;
       const merged = merge(lists, previous, offlineMutationsRef.current);
       if (!merged) return;
-      const active = previous.find((list) => list.ownerId === persistedOwnerIdRef.current);
+      // A first-time owner can be viewing the default list before selecting one.
+      const active = previous.find((list) => list.ownerId === persistedOwnerIdRef.current)
+        ?? previous[0];
       const updated = merged.find((list) => list.ownerId === active?.ownerId);
       if (active && updated && active.state !== updated.state) {
         // Compare with the optimistic display so a write acknowledgement does
