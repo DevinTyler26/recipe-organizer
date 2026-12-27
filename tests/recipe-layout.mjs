@@ -53,7 +53,12 @@ try {
       await page.goto(url);
       const cards = page.locator("article");
       const card = cards.first();
-      await card.locator("h3").waitFor();
+      // The starter cards can render before the saved library is hydrated.
+      if (recipe) {
+        await card.getByRole("heading", { name: recipe.title, exact: true }).waitFor();
+      } else {
+        await card.locator("h3").waitFor();
+      }
       assert.equal(await cards.count(), recipe ? 1 : 3);
       await page.evaluate(() => document.fonts.ready);
       if (recipe) {
