@@ -37,6 +37,7 @@ type ParsedBatchOperation =
       ownerId: string;
       position: "start" | "end";
       entries: ParsedIngredientEntry[];
+      mutationId?: string;
       restoreMeasurement: boolean;
     }
   | { kind: "REMOVE_MEASUREMENT"; ownerId: string; normalizedLabel: string; group: string }
@@ -225,6 +226,9 @@ function parseAddItemsOperation(
     ownerId,
     position: requestedPosition,
     entries: parsedEntries,
+    mutationId: typeof rawOperation.mutationId === "string" &&
+      /^[a-zA-Z0-9-]{1,64}$/.test(rawOperation.mutationId)
+      ? rawOperation.mutationId : undefined,
     restoreMeasurement: rawOperation.restoreMeasurement === true,
   };
 }
@@ -420,11 +424,16 @@ async function applyAddItems(
     new Set(operation.entries.map(({ parsed }) => parsed.normalizedLabel))
   );
 
+  const entryId = (index: number) => operation.mutationId
+    ? JSON.stringify([userId, operation.ownerId, operation.mutationId, index])
+    : undefined;
   const existingOrders = await tx.shoppingListEntry.findMany({
     where: { ownerId: operation.ownerId, normalizedLabel: { in: uniqueLabels } },
-    select: { normalizedLabel: true, sortOrder: true, crossedOffAt: true },
+    select: { id: true, normalizedLabel: true, sortOrder: true, crossedOffAt: true },
     orderBy: { sortOrder: "asc" },
   });
+  // A replay must not restore an item crossed off after the first submission.
+  if (operation.mutationId && existingOrders.some((row) => row.id === entryId(0))) return;
   const bounds = await tx.shoppingListEntry.aggregate({
     where: { ownerId: operation.ownerId },
     _max: { sortOrder: true },
@@ -440,7 +449,10 @@ async function applyAddItems(
   if (operation.restoreMeasurement) {
     for (const row of existingOrders) restoring.set(row.normalizedLabel, row);
   }
-  const entriesToCreate = operation.entries.map(({ parsed, meta }) => ({
+  // The open page and Background Sync can both submit an offline addition.
+  // Keep distinct ingredients (and intentional repeat additions) separate.
+  const entriesToCreate = operation.entries.map(({ parsed, meta }, index) => ({
+    id: entryId(index),
     ownerId: operation.ownerId,
     createdById: userId,
     updatedById: userId,
@@ -475,7 +487,7 @@ async function applyAddItems(
     });
   }
 
-  await tx.shoppingListEntry.createMany({ data: entriesToCreate });
+  await tx.shoppingListEntry.createMany({ data: entriesToCreate, skipDuplicates: true });
 }
 
 async function applyReorder(

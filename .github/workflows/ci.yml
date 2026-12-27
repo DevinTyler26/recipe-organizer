@@ -18,6 +18,20 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: pass
+          POSTGRES_DB: recipe_organizer
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U user -d recipe_organizer"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,3 +59,18 @@ jobs:
         env:
           DATABASE_URL: postgresql://user:pass@localhost:5432/recipe_organizer?schema=public
         run: npm run build
+
+      - name: Check recipe layouts and collaborative shopping lists in Chromium
+        env:
+          DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/recipe_organizer
+          NEXTAUTH_URL: http://127.0.0.1:3000
+          AUTH_SECRET: isolated-ci-shopping-list-test
+        run: |
+          npx playwright install --with-deps chromium
+          npx prisma db push
+          node_modules/.bin/next start --hostname 127.0.0.1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "$NEXTAUTH_URL/shopping-list"
+          node tests/recipe-layout.mjs "$NEXTAUTH_URL"
+          node tests/shopping-list-collaboration.mjs

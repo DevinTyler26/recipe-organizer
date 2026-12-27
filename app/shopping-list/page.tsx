@@ -254,7 +254,7 @@ export default function ShoppingListPage() {
     }
     const timeout = window.setTimeout(
       () => clearQuantityHighlights(activeQuantityHighlightKeys),
-      1400
+      2000
     );
     return () => window.clearTimeout(timeout);
   }, [
@@ -292,7 +292,7 @@ export default function ShoppingListPage() {
     }
     const timeout = window.setTimeout(
       () => clearItemHighlights(activeItemHighlightKeys),
-      1400
+      2000
     );
     return () => window.clearTimeout(timeout);
   }, [activeItemHighlightKeys, clearItemHighlights, hasHydrated]);
