@@ -14,12 +14,12 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useShoppingList } from "@/components/shopping-list-context";
 import { useCollaborationUI } from "@/components/collaboration-ui-context";
+import { RecipeIngredients } from "@/components/recipe-ingredients";
 import { AppNav } from "@/components/app-nav";
 import { useToast } from "@/components/toast-provider";
 import { displayAmount, parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
 import { RECIPE_SORT_OPTIONS, sortRecipes, searchRecipes, type RecipeSortMode } from "@/lib/recipe-library";
 import {
-  isIngredientHeading,
   parseRecipeIngredients,
   shoppingIngredients,
   splitCommaPaste,
@@ -1477,12 +1477,12 @@ export default function HomePage() {
     [pantryConflictQuantities, updatePantryConflictQuantity]
   );
 
-  const handleAddToShoppingList = async (recipe: Recipe) => {
+  const handleAddToShoppingList = async (recipe: Recipe, preview: string[]) => {
     if (isAuthenticated) {
       await Promise.allSettled([refreshCollaborativeLists(), refreshPantry()]);
     }
     const result = addItems(
-      shoppingIngredients(recipe.ingredients).map((ingredient) => ({
+      shoppingIngredients(preview).map((ingredient) => ({
         value: ingredient,
         recipeId: recipe.id,
         recipeTitle: recipe.title,
@@ -2647,43 +2647,16 @@ export default function HomePage() {
                             </div>
                           )}
                         </div>
-                        <div className="flex shrink-0 flex-col items-start gap-2 text-left sm:items-end sm:text-right">
-                          {isAuthenticated && recipe.isFavorite && (
-                            <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-600">
-                              Favorited
-                            </span>
-                          )}
-                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/5 px-3 py-1 text-xs font-semibold text-slate-600 leading-none">
-                            <span className="text-sm text-slate-800 leading-none">
-                              {shoppingIngredients(recipe.ingredients).length}
-                            </span>
-                            <span className="uppercase tracking-wide text-[11px] leading-none">
-                              items
-                            </span>
+                        {isAuthenticated && recipe.isFavorite && (
+                          <span className="shrink-0 self-start rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-600">
+                            Favorited
                           </span>
-                        </div>
+                        )}
                       </div>
-                      <ul className="mt-4 flex flex-wrap gap-2 whitespace-pre-wrap text-xs font-medium text-slate-600">
-                        {recipe.ingredients.map((ingredient, index) => (
-                          <li
-                            key={`${recipe.id}-ingredient-${index}`}
-                            className={
-                              isIngredientHeading(ingredient)
-                                ? "w-full font-semibold text-slate-800"
-                                : "rounded-xl bg-white/70 px-3 py-1 text-slate-600 shadow-inner shadow-white/70"
-                            }
-                          >
-                            {ingredient}
-                          </li>
-                        ))}
-                      </ul>
-                      <button
-                        type="button"
-                        onClick={() => handleAddToShoppingList(recipe)}
-                        className="mt-4 inline-flex w-full items-center justify-center rounded-xl bg-slate-900/90 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-900"
-                      >
-                        Send ingredients to shopping list
-                      </button>
+                      <RecipeIngredients
+                        ingredients={recipe.ingredients}
+                        onSend={(preview) => handleAddToShoppingList(recipe, preview)}
+                      />
                     </article>
                   );
                 })

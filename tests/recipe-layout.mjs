@@ -62,9 +62,11 @@ try {
       assert.equal(await cards.count(), recipe ? 1 : 3);
       await page.evaluate(() => document.fonts.ready);
       if (recipe) {
-        for (const value of [recipe.title, recipe.summary, ...recipe.tags, ...recipe.ingredients]) {
+        for (const value of [recipe.title, recipe.summary, ...recipe.tags]) {
           assert((await card.textContent()).includes(value), value);
         }
+        const rows = await card.locator("li").allInnerTexts();
+        assert.deepEqual(rows.map((line) => line.trim().replace(/\s+/g, " ")), recipe.ingredients);
       }
       const overflow = await cards.evaluateAll((elements) =>
         elements.flatMap((element) =>
@@ -94,6 +96,19 @@ try {
       await checkBounds(menu, width);
       await checkPage();
       await actions.click();
+      const scale = card.getByRole("combobox", { name: "Batch size" });
+      assert.equal(await scale.inputValue(), "1");
+      if (recipe) {
+        await scale.selectOption("1.5");
+        const vegetables = card.locator("li").filter({ hasText: "finely chopped fresh vegetables" });
+        assert.deepEqual(await vegetables.locator("span").allTextContents(), ["3", "cups", "finely chopped fresh vegetables"]);
+        await checkPage();
+      } else {
+        await scale.selectOption("2");
+        const other = cards.nth(1).getByRole("combobox", { name: "Batch size" });
+        assert.equal(await other.inputValue(), "1");
+        await scale.selectOption("1");
+      }
       const send = card.getByRole("button", { name: "Send ingredients to shopping list" });
       // Let the card settle after its hover translation before measuring the button.
       await page.mouse.move(0, 0);
@@ -103,6 +118,13 @@ try {
       await send.click();
       const message = page.getByText(/ingredients now live in/);
       await message.waitFor({ timeout: 3000 });
+      if (recipe) {
+        const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("recipe-library-local")));
+        assert.deepEqual(saved[0].ingredients, recipe.ingredients);
+        const list = await page.evaluate(() => JSON.parse(localStorage.getItem("recipe-organizer-shopping-list")));
+        const vegetables = Object.values(list).find((item) => item.entries[0].measureText === "cup");
+        assert.equal(vegetables.entries[0].amountValue, 3);
+      }
       await checkVisibleText(message, title, width);
       const toast = message.locator("..");
       await checkBounds(toast, width);

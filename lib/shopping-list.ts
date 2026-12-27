@@ -186,16 +186,16 @@ MEASURE_DEFINITIONS.forEach(({ canonical, plural, aliases }) => {
   });
 });
 
-const UNICODE_FRACTIONS: Record<string, number> = {
-  "¼": 0.25,
-  "½": 0.5,
-  "¾": 0.75,
-  "⅓": 1 / 3,
-  "⅔": 2 / 3,
-  "⅛": 0.125,
-  "⅜": 0.375,
-  "⅝": 0.625,
-  "⅞": 0.875,
+const UNICODE_FRACTIONS: Record<string, { value: number; divisor: number }> = {
+  "¼": { value: 0.25, divisor: 4 },
+  "½": { value: 0.5, divisor: 2 },
+  "¾": { value: 0.75, divisor: 4 },
+  "⅓": { value: 1 / 3, divisor: 3 },
+  "⅔": { value: 2 / 3, divisor: 3 },
+  "⅛": { value: 0.125, divisor: 8 },
+  "⅜": { value: 0.375, divisor: 8 },
+  "⅝": { value: 0.625, divisor: 8 },
+  "⅞": { value: 0.875, divisor: 8 },
 };
 
 export const MEASURE_WORDS = new Set(Object.keys(MEASURE_LOOKUP));
@@ -220,11 +220,21 @@ function readAmount(text: string) {
   if (!match) return null;
   const [raw, whole, numerator, denominator, integer, symbol] = match;
   const value = symbol
-    ? Number(integer) + UNICODE_FRACTIONS[symbol]
+    ? Number(integer) + UNICODE_FRACTIONS[symbol].value
     : denominator
       ? Number(whole ?? 0) + Number(numerator) / Number(denominator)
       : Number(raw);
-  return Number.isFinite(value) ? { raw, value } : null;
+  const divisor = symbol ? UNICODE_FRACTIONS[symbol].divisor : Number(denominator ?? 1);
+  return Number.isFinite(value) ? { raw, value, divisor } : null;
+}
+
+export function readIngredientAmounts(text: string) {
+  const first = readAmount(text);
+  if (!first) return null;
+  const rest = text.slice(first.raw.length);
+  const separator = rest.match(/^(?:\s*[-–—]\s*| to )/i)?.[0] ?? "";
+  const end = separator && readAmount(rest.slice(separator.length));
+  return { first, separator, end: end || null };
 }
 
 function readMeasure(text: string) {
@@ -263,16 +273,16 @@ function readPackage(text: string) {
 
 export function parseIngredient(rawValue: string): ParsedIngredient {
   const trimmed = rawValue.trim().replace(/\s+/g, " ").replace(/^optional:\s*(.+)$/i, "$1 (optional)");
-  const first = readAmount(trimmed);
+  const amounts = readIngredientAmounts(trimmed);
+  const first = amounts?.first;
   let amountValue: number | null = first?.value ?? null;
   let quantityText = first?.raw ?? "";
   let measureText = "";
   let suffix = "";
   let rest = trimmed.slice(quantityText.length);
 
-  if (first) {
-    const separator = rest.match(/^(?:\s*[-–—]\s*| to )/i)?.[0];
-    const end = separator && readAmount(rest.slice(separator.length));
+  if (amounts) {
+    const { separator, end } = amounts;
     if (end) {
       quantityText += separator + end.raw;
       amountValue = null;
@@ -783,7 +793,7 @@ function matchesDisplayValue(value: number, candidate: number) {
 
 function kitchenFraction(value: number) {
   const whole = Math.floor(value);
-  for (const [symbol, fraction] of Object.entries(UNICODE_FRACTIONS)) {
+  for (const [symbol, { value: fraction }] of Object.entries(UNICODE_FRACTIONS)) {
     if (matchesDisplayValue(value, whole + fraction)) {
       return (whole ? String(whole) : "") + symbol;
     }
