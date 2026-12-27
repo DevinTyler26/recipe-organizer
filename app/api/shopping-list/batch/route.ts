@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
-import { updateShoppingListCrossedOff } from "@/lib/shopping-list-persistence";
+import { measurementWhere, updateShoppingListCrossedOff, updateShoppingQuantity } from "@/lib/shopping-list-persistence";
 import { getCurrentUser } from "@/lib/auth";
 import { canAccessShoppingListOwner } from "@/lib/collaboration";
 import {
@@ -37,11 +37,13 @@ type ParsedBatchOperation =
       ownerId: string;
       position: "start" | "end";
       entries: ParsedIngredientEntry[];
+      restoreMeasurement: boolean;
     }
+  | { kind: "REMOVE_MEASUREMENT"; ownerId: string; normalizedLabel: string; group: string }
   | { kind: "REMOVE_ITEM"; ownerId: string; normalizedLabel: string }
   | { kind: "CLEAR_LIST"; ownerId: string }
   | { kind: "REORDER_ITEMS"; ownerId: string; order: string[] }
-  | { kind: "UPDATE_QUANTITY"; ownerId: string; label: string; quantity: string }
+  | { kind: "UPDATE_QUANTITY"; ownerId: string; label: string; quantity: string; group?: string }
   | {
       kind: "SET_CROSSED_OFF";
       ownerId: string;
@@ -145,6 +147,15 @@ function parseOperation(
   switch (kind) {
     case "ADD_ITEMS":
       return parseAddItemsOperation(operationRecord, index, fallbackOwnerId);
+    case "REMOVE_MEASUREMENT": {
+      const { group } = operationRecord;
+      if (typeof group !== "string" || !group.trim()) {
+        throw new BatchOperationError(`Operation ${index + 1} needs a measurement group`);
+      }
+      const ownerId = resolveOwnerId(operationRecord.ownerId, fallbackOwnerId, index);
+      const normalizedLabel = normalizeLabelInput(operationRecord.label, index);
+      return { kind, ownerId, normalizedLabel, group };
+    }
     case "REMOVE_ITEM":
       return parseRemoveItemOperation(operationRecord, index, fallbackOwnerId);
     case "CLEAR_LIST":
@@ -214,6 +225,7 @@ function parseAddItemsOperation(
     ownerId,
     position: requestedPosition,
     entries: parsedEntries,
+    restoreMeasurement: rawOperation.restoreMeasurement === true,
   };
 }
 
@@ -279,7 +291,10 @@ function parseUpdateQuantityOperation(
       `Operation ${index + 1} label is required for quantity updates`
     );
   }
-  const quantity = rawOperation.quantity;
+  const { quantity, group } = rawOperation;
+  if (group !== undefined && (typeof group !== "string" || !group)) {
+    throw new BatchOperationError(`Operation ${index + 1} has an invalid measurement group`);
+  }
   if (typeof quantity !== "string") {
     throw new BatchOperationError(`Operation ${index + 1} quantity must be a string`);
   }
@@ -288,6 +303,7 @@ function parseUpdateQuantityOperation(
     ownerId,
     label: rawOperation.label.trim(),
     quantity,
+    group,
   };
 }
 
@@ -370,6 +386,11 @@ async function applyOperation(
     case "ADD_ITEMS":
       await applyAddItems(tx, operation, userId);
       return;
+    case "REMOVE_MEASUREMENT":
+      await tx.shoppingListEntry.deleteMany({
+        where: await measurementWhere(tx, operation.ownerId, operation.normalizedLabel, operation.group),
+      });
+      return;
     case "REMOVE_ITEM":
       await tx.shoppingListEntry.deleteMany({
         where: { ownerId: operation.ownerId, normalizedLabel: operation.normalizedLabel },
@@ -415,6 +436,10 @@ async function applyAddItems(
     operation.position
   );
 
+  const restoring = new Map<string, (typeof existingOrders)[number]>();
+  if (operation.restoreMeasurement) {
+    for (const row of existingOrders) restoring.set(row.normalizedLabel, row);
+  }
   const entriesToCreate = operation.entries.map(({ parsed, meta }) => ({
     ownerId: operation.ownerId,
     createdById: userId,
@@ -427,11 +452,11 @@ async function applyAddItems(
     quantityOverride: meta.quantityOverride,
     sourceRecipeId: meta.recipeId,
     sourceRecipeTitle: meta.recipeTitle,
-    sortOrder: orderAssignments.get(parsed.normalizedLabel) ?? 0,
-    crossedOffAt: null,
+    sortOrder: restoring.get(parsed.normalizedLabel)?.sortOrder ?? orderAssignments.get(parsed.normalizedLabel) ?? 0,
+    crossedOffAt: restoring.get(parsed.normalizedLabel)?.crossedOffAt ?? null,
   }));
 
-  if (completedLabels.size) {
+  if (!operation.restoreMeasurement && completedLabels.size) {
     await tx.shoppingListEntry.deleteMany({
       where: {
         ownerId: operation.ownerId,
@@ -440,7 +465,7 @@ async function applyAddItems(
       },
     });
   }
-  if (uniqueLabels.length) {
+  if (!operation.restoreMeasurement && uniqueLabels.length) {
     await tx.shoppingListEntry.updateMany({
       where: {
         ownerId: operation.ownerId,
@@ -480,10 +505,9 @@ async function applyQuantityUpdate(
     );
   }
 
-  const { count } = await tx.shoppingListEntry.updateMany({
-    where: { ownerId: operation.ownerId, normalizedLabel },
-    data: { quantityOverride: operation.quantity.trim() || null, updatedById: userId },
-  });
+  const { count } = await updateShoppingQuantity(
+    tx, operation.ownerId, normalizedLabel, userId, operation.quantity, operation.group
+  );
   if (!count) {
     throw new BatchOperationError(`Operation ${index + 1} item not found`, 404);
   }

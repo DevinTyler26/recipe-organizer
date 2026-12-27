@@ -10,10 +10,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { matchPantry, pantryLookup } from "@/lib/pantry-matching";
 import { useSession } from "next-auth/react";
 
 import {
   addIngredientsToState,
+  removeItemFromState,
   setCrossedOffFlag,
   collectSourceTitles,
   IncomingIngredient,
@@ -23,7 +25,7 @@ import {
   normalizeLabel,
   normalizeMeasureText,
   parseIngredient,
-  shoppingQuantity,
+  shoppingQuantityParts,
   applyQuantityOverrideToState,
 } from "@/lib/shopping-list";
 
@@ -50,9 +52,9 @@ type ShoppingListContextValue = {
   addItems: (
     items: IncomingIngredient[],
     ownerId?: string,
-    options?: { position?: "start" | "end"; ignorePantry?: boolean }
+    options?: { position?: "start" | "end"; ignorePantry?: boolean; restoreMeasurement?: boolean }
   ) => AddItemsResult;
-  removeItem: (key: string, ownerId?: string) => void;
+  removeItem: (key: string, ownerId?: string, group?: string) => void;
   clearList: (ownerId?: string) => void;
   reorderItems: (keys: string[], ownerId?: string) => void;
   setCrossedOff: (key: string, crossed: boolean, ownerId?: string) => void;
@@ -60,6 +62,7 @@ type ShoppingListContextValue = {
   updateQuantity: (
     key: string,
     quantityText: string,
+    group: string,
     ownerId?: string
   ) => Promise<void>;
   highlightedQuantityKeys: string[];
@@ -114,7 +117,9 @@ type OfflineMutation =
       ownerId: string;
       ingredients: IncomingIngredient[];
       position?: "start" | "end";
+      restoreMeasurement?: boolean;
     }
+  | { kind: "REMOVE_MEASUREMENT"; ownerId: string; label: string; group: string }
   | { kind: "REMOVE_ITEM"; ownerId: string; label: string }
   | { kind: "CLEAR_LIST"; ownerId: string }
   | { kind: "REORDER_ITEMS"; ownerId: string; order: string[] }
@@ -123,6 +128,7 @@ type OfflineMutation =
       ownerId: string;
       label: string;
       quantity: string;
+      group?: string;
     }
   | {
       kind: "SET_CROSSED_OFF";
@@ -325,9 +331,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   }, [remoteLists]);
 
   useEffect(() => {
-    pantryLookupRef.current = new Set(
-      pantryItems.map((item) => item.normalizedLabel)
-    );
+    pantryLookupRef.current = pantryLookup(pantryItems);
   }, [pantryItems]);
 
   useEffect(() => {
@@ -490,7 +494,10 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       if (!response.ok || !Array.isArray(body?.items)) {
         throw new Error(body?.error ?? "Failed to load pantry");
       }
+      if (pantryOwnerIdRef.current !== ownerId) return;
       const mapped = sortPantryRecords(body.items.map(mapPantryApiItem));
+      // A recipe may be added immediately after awaiting this refresh.
+      pantryLookupRef.current = pantryLookup(mapped);
       setPantryItems(mapped);
     } catch (error) {
       console.error("Failed to load pantry items", error);
@@ -1211,39 +1218,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       ) {
         return { filtered: ingredients, skipped: [] };
       }
-      const skipped = new Map<string, IncomingIngredient>();
-      const filtered: IncomingIngredient[] = [];
-      const addSkipped = (label: string, ingredient: IncomingIngredient) => {
-        if (!skipped.has(label)) {
-          skipped.set(label, ingredient);
-        }
-      };
-      ingredients.forEach((ingredient) => {
-        if (!ingredient.recipeId) {
-          filtered.push(ingredient);
-          return;
-        }
-        const parsed = parseIngredient(ingredient.value);
-        const normalized =
-          parsed.normalizedLabel || normalizeLabel(parsed.label);
-        if (!normalized) {
-          filtered.push(ingredient);
-          return;
-        }
-        const labelForMessages = parsed.label || ingredient.value;
-        if (pantryLookupRef.current.has(normalized)) {
-          addSkipped(labelForMessages, ingredient);
-          return;
-        }
-        filtered.push(ingredient);
-      });
-      return {
-        filtered,
-        skipped: Array.from(skipped, ([label, ingredient]) => ({
-          label,
-          ingredient,
-        })),
-      };
+      return matchPantry(ingredients, pantryLookupRef.current);
     },
     []
   );
@@ -1252,7 +1227,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     (
       ingredients: IncomingIngredient[],
       ownerOverride?: string,
-      options?: { position?: "start" | "end"; ignorePantry?: boolean }
+      options?: { position?: "start" | "end"; ignorePantry?: boolean; restoreMeasurement?: boolean }
     ): AddItemsResult => {
       if (!ingredients.length) {
         return {
@@ -1274,7 +1249,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           findNumericQuantityChangeKeys(localStore, ingredients)
         );
         setLocalStore((current) =>
-          addIngredientsToState(current, ingredients, createId, options?.position)
+          addIngredientsToState(current, ingredients, createId, options?.position, options?.restoreMeasurement)
         );
         return {
           addedCount: ingredients.length,
@@ -1308,7 +1283,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           findNumericQuantityChangeKeys(localStore, ingredients)
         );
         setLocalStore((current) =>
-          addIngredientsToState(current, ingredients, createId, options?.position)
+          addIngredientsToState(current, ingredients, createId, options?.position, options?.restoreMeasurement)
         );
         return {
           addedCount: ingredients.length,
@@ -1346,7 +1321,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
 
       if (!isClientOnline) {
         const didUpdate = applyOwnerStateMutation(targetOwnerId, (state) =>
-          addIngredientsToState(state, filtered, createId, options?.position)
+          addIngredientsToState(state, filtered, createId, options?.position, options?.restoreMeasurement)
         );
         if (didUpdate) {
           queueOfflineMutation({
@@ -1354,6 +1329,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
             ownerId: targetOwnerId,
             ingredients: filtered,
             position: options?.position ?? "start",
+            restoreMeasurement: options?.restoreMeasurement,
           });
         }
         return {
@@ -1366,7 +1342,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       }
 
       void applyOwnerStateMutation(targetOwnerId, (state) =>
-        addIngredientsToState(state, filtered, createId, options?.position)
+        addIngredientsToState(state, filtered, createId, options?.position, options?.restoreMeasurement)
       );
 
       void runRemoteMutation({
@@ -1374,6 +1350,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         ownerId: targetOwnerId,
         ingredients: filtered,
         position: options?.position ?? "start",
+        restoreMeasurement: options?.restoreMeasurement,
       });
       return {
         addedCount: filtered.length,
@@ -1400,66 +1377,29 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   );
 
   const removeItem = useCallback(
-    (key: string, ownerOverride?: string) => {
+    (key: string, ownerOverride?: string, group?: string) => {
       if (!key) return;
-      if (!isAuthenticated) {
-        setLocalStore((current) => removeItemFromState(current, key));
+      const remove = (state: ShoppingListState) => removeItemFromState(state, key, group);
+      const ownerId = resolveOwnerId(ownerOverride);
+      if (!isAuthenticated || ownerId === LOCAL_OWNER_ID) {
+        setLocalStore(remove);
         return;
       }
-
-      const targetOwnerId = resolveOwnerId(ownerOverride);
-      if (!targetOwnerId) return;
-
-      if (targetOwnerId === LOCAL_OWNER_ID) {
-        setLocalStore((current) => removeItemFromState(current, key));
-        return;
-      }
-
-      if (!isClientOnline) {
-        const didUpdate = applyOwnerStateMutation(targetOwnerId, (state) =>
-          removeItemFromState(state, key)
-        );
-        if (didUpdate) {
-          queueOfflineMutation({
-            kind: "REMOVE_ITEM",
-            ownerId: targetOwnerId,
-            label: key,
-          });
-        }
-        return;
-      }
-
-      commitRemoteLists((current) => {
-        let changed = false;
-        const next = current.map((list) => {
-          if (list.ownerId !== targetOwnerId) {
-            return list;
-          }
-          const updatedState = removeItemFromState(list.state, key);
-          if (updatedState === list.state) {
-            return list;
-          }
-          changed = true;
-          return { ...list, state: updatedState };
-        });
-        return changed ? next : current;
-      });
-
-      void runRemoteMutation({
-        kind: "REMOVE_ITEM",
-        ownerId: targetOwnerId,
-        label: key,
-      });
+      if (!ownerId) return;
+      const operation: OfflineMutation = group === undefined
+        ? { kind: "REMOVE_ITEM", ownerId, label: key }
+        : { kind: "REMOVE_MEASUREMENT", ownerId, label: key, group };
+      applyOwnerStateMutation(ownerId, remove);
+      if (isClientOnline) void runRemoteMutation(operation);
+      else queueOfflineMutation(operation);
     },
     [
       applyOwnerStateMutation,
-      commitRemoteLists,
       isAuthenticated,
       isClientOnline,
       queueOfflineMutation,
       resolveOwnerId,
       runRemoteMutation,
-      setLocalStore,
     ]
   );
 
@@ -1700,14 +1640,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   );
 
   const updateItemQuantity = useCallback(
-    async (key: string, quantityText: string, ownerOverride?: string) => {
+    async (key: string, quantityText: string, group: string, ownerOverride?: string) => {
       if (!key) {
         throw new Error("Missing list item identifier");
       }
 
       if (!isAuthenticated) {
         setLocalStore((current) =>
-          applyQuantityOverrideToState(current, key, quantityText)
+          applyQuantityOverrideToState(current, key, quantityText, group)
         );
         return;
       }
@@ -1719,7 +1659,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
 
       if (!isClientOnline) {
         const didUpdate = applyOwnerStateMutation(targetOwnerId, (state) =>
-          applyQuantityOverrideToState(state, key, quantityText)
+          applyQuantityOverrideToState(state, key, quantityText, group)
         );
         if (didUpdate) {
           queueOfflineMutation({
@@ -1727,6 +1667,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
             ownerId: targetOwnerId,
             label: key,
             quantity: quantityText,
+            group,
           });
         }
         return;
@@ -1741,7 +1682,8 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           const nextState = applyQuantityOverrideToState(
             list.state,
             key,
-            quantityText
+            quantityText,
+            group
           );
           if (nextState === list.state) {
             return list;
@@ -1759,6 +1701,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
             ownerId: targetOwnerId,
             label: key,
             quantity: quantityText,
+            group,
           },
         ],
         [targetOwnerId]
@@ -2169,18 +2112,6 @@ function findNumericQuantityChangeKeys(
   return Array.from(keys);
 }
 
-function removeItemFromState(
-  state: ShoppingListState,
-  key: string
-): ShoppingListState {
-  if (!state[key]) {
-    return state;
-  }
-  const next = { ...state };
-  delete next[key];
-  return next;
-}
-
 function clearListState(state: ShoppingListState): ShoppingListState {
   if (!Object.keys(state).length) {
     return state;
@@ -2193,19 +2124,23 @@ function mapStateToItems(
   meta: Pick<OwnerListState, "ownerId" | "ownerLabel" | "isSelf">
 ): ShoppingListItem[] {
   return Object.entries(state)
-    .map(([key, record]) => ({
-      id: `${meta.ownerId}:${key}`,
-      storageKey: key,
-      label: record.label,
-      ...shoppingQuantity(record.entries),
-      occurrences: record.entries.length,
-      sources: collectSourceTitles(record.entries),
-      order: record.order ?? 0,
-      ownerId: meta.ownerId,
-      ownerLabel: meta.ownerLabel,
-      isSelf: meta.isSelf,
-      crossedOffAt: record.crossedOffAt ?? null,
-    }))
+    .map(([key, record]) => {
+      const quantities = shoppingQuantityParts(record.entries);
+      return {
+        id: `${meta.ownerId}:${key}`,
+        storageKey: key,
+        label: record.label,
+        quantities,
+        unitSummary: quantities.map(part => part.unitSummary).join(" + "),
+        occurrences: record.entries.length,
+        sources: collectSourceTitles(record.entries),
+        order: record.order ?? 0,
+        ownerId: meta.ownerId,
+        ownerLabel: meta.ownerLabel,
+        isSelf: meta.isSelf,
+        crossedOffAt: record.crossedOffAt ?? null,
+      };
+    })
     .sort((a, b) => {
       if (a.order !== b.order) {
         return a.order - b.order;
@@ -2321,10 +2256,10 @@ function reviveStore(value: unknown): ShoppingListState {
         typeof record.label === "string" && record.label.length
           ? record.label
           : key;
-      const parsedLabel = parseIngredient(labelSource);
-      const label = parsedLabel.label || labelSource;
+      // Stored labels already have separate quantities. Re-parsing can strip
+      // older free-text amounts while leaving their storage keys unchanged.
       result[key] = {
-        label,
+        label: labelSource,
         entries: hydratedEntries,
         order: resolveOrder(),
         crossedOffAt: normalizeCrossedOffStamp(
@@ -2536,7 +2471,12 @@ function hydrateOfflineMutation(value: unknown): OfflineMutation | null {
       if (!ingredients.length) {
         return null;
       }
-      return { kind: "ADD_ITEMS", ownerId, ingredients };
+      return { kind: "ADD_ITEMS", ownerId, ingredients, restoreMeasurement: record.restoreMeasurement === true };
+    }
+    case "REMOVE_MEASUREMENT": {
+      const { label, group } = record;
+      if (typeof label !== "string" || !label || typeof group !== "string" || !group) return null;
+      return { kind, ownerId, label, group };
     }
     case "REMOVE_ITEM": {
       const label =
@@ -2572,7 +2512,9 @@ function hydrateOfflineMutation(value: unknown): OfflineMutation | null {
       if (!label || quantity === null) {
         return null;
       }
-      return { kind: "UPDATE_QUANTITY", ownerId, label, quantity };
+      const group = record.group;
+      if (group !== undefined && (typeof group !== "string" || !group)) return null;
+      return { kind: "UPDATE_QUANTITY", ownerId, label, quantity, group };
     }
     case "SET_CROSSED_OFF": {
       const label =

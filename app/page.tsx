@@ -16,8 +16,14 @@ import { useShoppingList } from "@/components/shopping-list-context";
 import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { AppNav } from "@/components/app-nav";
 import { useToast } from "@/components/toast-provider";
-import { parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
+import { displayAmount, parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
 import { RECIPE_SORT_OPTIONS, sortRecipes, searchRecipes, type RecipeSortMode } from "@/lib/recipe-library";
+import {
+  isIngredientHeading,
+  parseRecipeIngredients,
+  shoppingIngredients,
+  splitCommaPaste,
+} from "@/lib/recipe-input";
 import type { CollaboratorSummary } from "@/types/collaboration";
 
 type RecipeOwner = {
@@ -197,30 +203,19 @@ const emptyForm = {
   title: "",
   summary: "",
   ingredients: "",
+  originalIngredients: [] as string[],
+  splitNextPaste: false,
   tags: "",
 };
 
-const parseIngredients = (value: string) =>
-  value
-    .split(/\n|,/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-
-const titleCaseIngredient = (value: string) =>
-  value
-    .split(/\s+/)
-    .map((segment) =>
-      segment
-        .split("-")
-        .map((part) =>
-          part
-            ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()
-            : part
-        )
-        .join("-")
-    )
-    .join(" ")
-    .trim();
+const recipeToForm = (recipe: Recipe) => ({
+  ...emptyForm,
+  title: recipe.title,
+  summary: recipe.summary ?? "",
+  ingredients: recipe.ingredients.join("\n"),
+  originalIngredients: recipe.ingredients,
+  tags: recipe.tags.join(", "),
+});
 
 const dedupeTags = (entries: string[]) => {
   const seen = new Set<string>();
@@ -1041,10 +1036,13 @@ export default function HomePage() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedTitle = form.title.trim();
-    const ingredients = parseIngredients(form.ingredients);
+    const ingredients = parseRecipeIngredients(
+      form.ingredients,
+      form.originalIngredients
+    );
     const tags = parseTagsInput(form.tags);
 
-    if (!trimmedTitle || ingredients.length === 0) {
+    if (!trimmedTitle || shoppingIngredients(ingredients).length === 0) {
       showToast(
         "Add a title and at least one ingredient to save a recipe.",
         "error"
@@ -1349,7 +1347,9 @@ export default function HomePage() {
         const parsedLabel = parsed.label || entry.label;
         return {
           id: `${recipe.id}-pantry-${index}`,
-          label: parsedLabel,
+          label: parsed.amountValue === null && parsed.quantityText
+            ? `${parsed.quantityText} ${parsedLabel}`
+            : parsedLabel,
           ingredient: entry.ingredient,
           parsedLabel,
           measureText: parsed.measureText || "",
@@ -1395,7 +1395,7 @@ export default function HomePage() {
           typeof pantryConflictQuantities[item.id] === "number"
             ? pantryConflictQuantities[item.id]
             : null;
-        if (quantity === null) {
+        if (quantity === null || quantity === item.amountValue) {
           return item.ingredient;
         }
         const formatted = formatQuantityValue(quantity);
@@ -1482,7 +1482,7 @@ export default function HomePage() {
       await Promise.allSettled([refreshCollaborativeLists(), refreshPantry()]);
     }
     const result = addItems(
-      recipe.ingredients.map((ingredient) => ({
+      shoppingIngredients(recipe.ingredients).map((ingredient) => ({
         value: ingredient,
         recipeId: recipe.id,
         recipeTitle: recipe.title,
@@ -1652,12 +1652,7 @@ export default function HomePage() {
 
   const handleEditRecipe = useCallback((recipe: Recipe) => {
     setEditingRecipeId(recipe.id);
-    setForm({
-      title: recipe.title,
-      summary: recipe.summary ?? "",
-      ingredients: recipe.ingredients.join("\n"),
-      tags: recipe.tags.join(", "),
-    });
+    setForm(recipeToForm(recipe));
   }, []);
 
   useEffect(() => {
@@ -1753,12 +1748,7 @@ export default function HomePage() {
         setRecipes(previousRecipes);
         if (wasEditingTarget) {
           setEditingRecipeId(recipe.id);
-          setForm({
-            title: recipe.title,
-            summary: recipe.summary ?? "",
-            ingredients: recipe.ingredients.join("\n"),
-            tags: recipe.tags.join(", "),
-          });
+          setForm(recipeToForm(recipe));
         }
         showToast("Unable to delete recipe right now. Please retry.", "error");
       } finally {
@@ -2096,8 +2086,9 @@ export default function HomePage() {
               </span>
             </div>
             <p className="mt-2 text-sm text-slate-500">
-              Ingredients can be comma or line separated. We will split and
-              count them for you.
+              Enter one ingredient per line. Commas keep prep notes like
+              “1 onion, diced” together. End section headings with a colon to
+              leave them off your shopping list.
             </p>
             {!isAuthenticated && (
               <div className="mt-4 rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 px-4 py-3 text-sm text-rose-600">
@@ -2153,6 +2144,25 @@ export default function HomePage() {
                 Ingredients list
                 <textarea
                   value={form.ingredients}
+                  onPaste={(event) => {
+                    if (!form.splitNextPaste) return;
+                    const paste = event.clipboardData.getData("text/plain");
+                    if (!paste) return;
+                    event.preventDefault();
+                    const field = event.currentTarget;
+                    field.setRangeText(
+                      splitCommaPaste(paste),
+                      field.selectionStart,
+                      field.selectionEnd,
+                      "end"
+                    );
+                    const ingredients = field.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      ingredients,
+                      splitNextPaste: false,
+                    }));
+                  }}
                   onChange={(event) =>
                     setForm((prev) => ({
                       ...prev,
@@ -2165,6 +2175,18 @@ export default function HomePage() {
                     "2 limes\nSalt\n4 ears corn\n2 tablespoons unsalted butter\n1 tablespoon olive oil\n1 medium white onion\n2 cloves garlic\n3 tablespoons chopped epazote\n1/2 cup crumbled cotija cheese\n1/4 teaspoon chili powder\n12 small (6-inch) soft corn tortillas"
                   }
                 />
+              </label>
+              <label className="flex items-center gap-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-slate-900"
+                  checked={form.splitNextPaste}
+                  onChange={(event) => {
+                    const splitNextPaste = event.currentTarget.checked;
+                    setForm((prev) => ({ ...prev, splitNextPaste }));
+                  }}
+                />
+                Split my next ingredient paste at every comma
               </label>
               {showShareCollaboratorToggle && (
                 <label className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-700 shadow-inner shadow-white/70">
@@ -2633,7 +2655,7 @@ export default function HomePage() {
                           )}
                           <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/5 px-3 py-1 text-xs font-semibold text-slate-600 leading-none">
                             <span className="text-sm text-slate-800 leading-none">
-                              {recipe.ingredients.length}
+                              {shoppingIngredients(recipe.ingredients).length}
                             </span>
                             <span className="uppercase tracking-wide text-[11px] leading-none">
                               items
@@ -2641,13 +2663,17 @@ export default function HomePage() {
                           </span>
                         </div>
                       </div>
-                      <ul className="mt-4 flex flex-wrap gap-2 text-xs font-medium text-slate-600">
+                      <ul className="mt-4 flex flex-wrap gap-2 whitespace-pre-wrap text-xs font-medium text-slate-600">
                         {recipe.ingredients.map((ingredient, index) => (
                           <li
                             key={`${recipe.id}-ingredient-${index}`}
-                            className="rounded-full bg-white/70 px-3 py-1 text-slate-600 shadow-inner shadow-white/70"
+                            className={
+                              isIngredientHeading(ingredient)
+                                ? "w-full font-semibold text-slate-800"
+                                : "rounded-full bg-white/70 px-3 py-1 text-slate-600 shadow-inner shadow-white/70"
+                            }
                           >
-                            {titleCaseIngredient(ingredient)}
+                            {ingredient}
                           </li>
                         ))}
                       </ul>
@@ -2747,7 +2773,7 @@ export default function HomePage() {
                               <div
                                 className="min-w-[3rem] text-center text-sm font-semibold text-slate-700"
                               >
-                                {formatQuantityValue(quantityValue)}
+                                {displayAmount(quantityValue, item.measureText, formatQuantityValue(quantityValue))}
                               </div>
                               <button
                                 type="button"
