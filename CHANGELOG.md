@@ -1,3 +1,7 @@
+## <small>1.5.2 (2026-12-27)</small>
+
+* fix: refresh shared shopping lists and preserve offline edits (#38) ([dfd1246](https://github.com/DevinTyler26/recipe-organizer/commit/dfd1246)), closes [#38](https://github.com/DevinTyler26/recipe-organizer/issues/38)
+
 ## <small>1.5.1 (2026-12-27)</small>
 
 * fix: keep recipe cards and shopping notifications within mobile screens (#37) ([9581389](https://github.com/DevinTyler26/recipe-organizer/commit/9581389)), closes [#37](https://github.com/DevinTyler26/recipe-organizer/issues/37)
