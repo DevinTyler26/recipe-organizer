@@ -1,3 +1,7 @@
+## 1.8.0 (2026-12-28)
+
+* feat: streamline the recipe library and mobile recipe cards (#41) ([e3deafe](https://github.com/DevinTyler26/recipe-organizer/commit/e3deafe)), closes [#41](https://github.com/DevinTyler26/recipe-organizer/issues/41)
+
 ## 1.7.0 (2026-12-28)
 
 * feat: organize shopping lists by category and remember corrections (#40) ([5fafe1f](https://github.com/DevinTyler26/recipe-organizer/commit/5fafe1f)), closes [#40](https://github.com/DevinTyler26/recipe-organizer/issues/40)
