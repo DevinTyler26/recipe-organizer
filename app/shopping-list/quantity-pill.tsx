@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   convertQuantitySummary,
   displayShoppingQuantity,
@@ -21,10 +22,46 @@ type Props = {
   onSave: (quantity: string) => Promise<void>;
 };
 
+const shortUnits: Record<string, string> = {
+  pound: "lb", pounds: "lb", ounce: "oz", ounces: "oz",
+  tablespoon: "tbsp", tablespoons: "tbsp", teaspoon: "tsp", teaspoons: "tsp",
+  kilogram: "kg", kilograms: "kg", gram: "g", grams: "g",
+};
+
 const action = "min-h-11 rounded-xl px-2 text-left text-sm font-medium hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50";
 const field = "min-h-11 min-w-0 rounded-xl border border-slate-300 bg-white px-2 text-base focus:border-rose-400 focus:ring-2 focus:ring-rose-100";
 
-export function QuantityPill({ item, part, highlighted, onSave, onRemove }: Props) {
+type QuantityRowProps = {
+  item: ShoppingListItem;
+  highlighted: boolean;
+  onRemove: (part: Props["part"]) => void;
+  onSave: (quantity: string, group: string) => Promise<void>;
+};
+
+export function QuantityRow({ item, highlighted, onRemove, onSave }: QuantityRowProps) {
+  const multiple = item.quantities.length > 1;
+  return (
+    <div
+      className={`col-start-[-2] flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] ${
+        multiple ? "max-w-[min(40vw,19rem)]" : "max-w-32"
+      }`}
+      onTouchStart={event => event.stopPropagation()}
+    >
+      {item.quantities.map(part => (
+        <QuantityPill
+          key={part.group}
+          item={item}
+          part={part}
+          highlighted={highlighted}
+          onRemove={() => onRemove(part)}
+          onSave={value => onSave(value, part.group)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function QuantityPill({ item, part, highlighted, onSave, onRemove }: Props) {
   const { label } = item;
   const { unitSummary, originalSummary } = part;
   const current = splitShoppingQuantity(unitSummary);
@@ -36,15 +73,51 @@ export function QuantityPill({ item, part, highlighted, onSave, onRemove }: Prop
   const [error, setError] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const cancelRemoval = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    const menu = panel.current;
+    const anchor = trigger.current;
+    if (!open || !menu || !anchor) return;
+
+    function position() {
+      if (!menu || !anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      const top = viewport?.offsetTop ?? 0;
+      const bottom = top + (viewport?.height ?? window.innerHeight);
+      const gap = 8;
+      const below = bottom - rect.bottom - 2 * gap;
+      const above = rect.top - top - 2 * gap;
+      const flip = below < menu.scrollHeight + 2 && above > below;
+      const height = Math.max(0, flip ? above : below);
+      menu.style.maxHeight = `${height}px`;
+      menu.style.top = `${flip ? rect.top - gap - menu.offsetHeight : rect.bottom + gap}px`;
+      menu.style.left = `${Math.max(gap, rect.right - menu.offsetWidth)}px`;
+    }
+
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(menu);
+    window.addEventListener("scroll", position, true);
+    window.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("resize", position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", position);
+      window.visualViewport?.removeEventListener("resize", position);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || saving) return;
     if (open === "edit") input.current?.select();
     if (open === "remove" || open === "zero") cancelRemoval.current?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) {
+      if (!root.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) {
         setOpen(null);
         setError("");
       }
@@ -101,37 +174,44 @@ export function QuantityPill({ item, part, highlighted, onSave, onRemove }: Prop
 
   return (
     <div ref={root} data-expanded={open || undefined}
-      className="min-w-0 max-w-full text-slate-700 [overflow-wrap:anywhere] data-[expanded]:basis-full"
+      className="contents text-slate-700 [overflow-wrap:anywhere]"
       onKeyDown={(event) => {
         if (open && !saving && event.key === "Escape") {
           event.stopPropagation();
           close();
         }
       }}>
-      {open !== "edit" && (
-        <div data-quantity-highlight-key={`${item.ownerId}::${item.storageKey}`}
-          className={`inline-flex max-w-full divide-x divide-slate-200 overflow-hidden rounded-full border border-slate-300 bg-white text-sm font-medium tabular-nums ${highlighted ? "shopping-quantity-highlight" : ""}`}>
-          <button type="button" onClick={edit} disabled={saving}
-            title={display.amount !== current.amount ? unitSummary : undefined}
-            aria-label={`Edit quantity and unit for ${label}, ${display.summary}`}
-            className="min-h-9 min-w-0 px-3 hover:bg-rose-50 focus-visible:-outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-            {display.amount}
-          </button>
-          <button type="button" ref={trigger} disabled={saving}
-            aria-label={`Unit options for ${label}, ${display.summary}`}
-            aria-expanded={Boolean(open)}
-            className="flex min-h-9 min-w-11 items-center justify-center gap-1 px-3 hover:bg-rose-50 focus-visible:-outline-offset-2 aria-expanded:bg-rose-50 aria-expanded:text-rose-700 pointer-coarse:min-h-11"
-            onClick={() => open ? close() : setOpen("menu")}>
-            {display.unitLabel}
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
-              className={open ? "rotate-180" : ""}>
-              <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
-        </div>
-      )}
-      {open && (
-        <div className={`${item.crossedOffAt ? "-mr-10" : "-mr-18"} max-w-sm rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:mr-0 ${open === "edit" ? "mt-5 -ml-13" : "mt-2 -ml-13 sm:ml-0"}`}>
+      <div data-quantity-highlight-key={`${item.ownerId}::${item.storageKey}`}
+        className={`flex w-fit max-w-32 shrink-0 overflow-hidden max-[359px]:text-xs rounded-xl border border-slate-200 bg-white text-sm font-medium tabular-nums whitespace-nowrap ${highlighted ? "shopping-quantity-highlight" : ""}`}>
+        <button type="button" onClick={edit} disabled={saving}
+          title={display.amount !== current.amount ? unitSummary : undefined}
+          aria-label={`Edit quantity and unit for ${label}, ${display.summary}`}
+          className="min-h-9 min-w-0 truncate pl-2 pr-0.5 max-[359px]:pl-1 hover:bg-rose-50 focus-visible:-outline-offset-2 pointer-coarse:min-h-10">
+          {display.amount}
+        </button>
+        <button type="button" ref={trigger} disabled={saving}
+          aria-label={`Unit options for ${label}, ${display.summary}`}
+          aria-expanded={Boolean(open)}
+          className="flex min-h-9 min-w-0 items-center justify-center gap-0.5 pl-0.5 pr-1.5 max-[359px]:pr-1 hover:bg-rose-50 focus-visible:-outline-offset-2 aria-expanded:bg-rose-50 aria-expanded:text-rose-700 pointer-coarse:min-h-10"
+          onClick={() => open ? close() : setOpen("menu")}>
+          <span className="min-w-0 truncate">
+            {item.quantities.length > 1 ? shortUnits[display.unitLabel] ?? display.unitLabel : display.unitLabel}
+          </span>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+            className={open ? "shrink-0 max-[359px]:w-3 rotate-180" : "shrink-0 max-[359px]:w-3"}>
+            <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+      {open && createPortal(
+        <div
+          ref={panel}
+          className={`fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-2 text-slate-700 shadow-xl [overflow-wrap:anywhere] ${
+            open === "menu" && !unitChanges.length ? "w-56" : "w-80"
+          }`}
+          onTouchStart={event => event.stopPropagation()}
+          onTouchMove={event => event.stopPropagation()}
+        >
           {open === "remove" || open === "zero" ? (
             <div role="group" aria-label="Confirm removal" className="p-1">
               <p className="text-sm font-semibold text-slate-900" aria-live="polite">
@@ -243,7 +323,8 @@ export function QuantityPill({ item, part, highlighted, onSave, onRemove }: Prop
           )}
           {saving && <p role="status" className="p-2 text-xs">Saving…</p>}
           {error && <p role="alert" className="p-2 text-xs text-rose-700">{error}</p>}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

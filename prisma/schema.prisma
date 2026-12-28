@@ -19,6 +19,7 @@ model User {
   ownedRecipes                  Recipe[]             @relation("RecipeOwner")
   recipesCreated                Recipe[]             @relation("RecipeCreatedBy")
   recipesUpdated                Recipe[]             @relation("RecipeUpdatedBy")
+  shoppingCategories            ShoppingCategoryPreference[]
   ownedShoppingListEntries      ShoppingListEntry[]  @relation("ShoppingListOwner")
   shoppingListEntriesCreated    ShoppingListEntry[]  @relation("ShoppingListCreatedBy")
   shoppingListEntriesUpdated    ShoppingListEntry[]  @relation("ShoppingListUpdatedBy")
@@ -123,6 +124,15 @@ model RecipeOrderPreference {
   @@unique([userId, recipeId])
   @@index([recipeId])
   @@index([userId, sortOrder])
+}
+
+model ShoppingCategoryPreference {
+  ownerId         String
+  normalizedLabel String
+  category        String
+  owner           User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, normalizedLabel])
 }
 
 model ShoppingListEntry {
