@@ -8,10 +8,49 @@ const url = process.argv[2] ?? "http://127.0.0.1:3000";
 const longRecipe = {
   id: "layout-test",
   title: "Slow roasted vegetable dinner with " + "squash".repeat(12),
-  summary: "Prepare the vegetables ahead of time. ".repeat(4) + "notes".repeat(16),
+  summary: "Prepare the vegetables ahead of time.\n".repeat(4) + "notes".repeat(16),
   tags: ["Dinner", "Vegetarian", "Weeknight", "Make-ahead", "seasonal".repeat(10)],
-  ingredients: ["2 cups finely chopped fresh vegetables", "pepper".repeat(15)],
+  ingredients: [
+    "rice", "1 pound ground beef", "2 tablespoons red curry paste",
+    "1 teaspoon yellow curry powder", "1 can (13.66 oz) coconut milk",
+    "1 tablespoon soy sauce", "1 lime", "cilantro",
+    "2 cups finely chopped fresh vegetables", "pepper".repeat(15),
+  ],
 };
+
+async function checkIngredients(card, width) {
+  const problems = await card.locator("li").evaluateAll((rows) => {
+    const errors = [];
+    const nameStart = rows[0].lastElementChild.getBoundingClientRect().left;
+    for (const row of rows) {
+      const [measure, name] = row.children;
+      const bounds = row.getBoundingClientRect();
+      const label = name.getBoundingClientRect();
+      if (label.left !== nameStart || measure.getBoundingClientRect().right > label.left) {
+        errors.push(row.innerText);
+      }
+      for (const field of [measure, name]) {
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        for (const line of range.getClientRects()) {
+          if (line.right > field.getBoundingClientRect().right + 1 || line.left < bounds.left - 1 ||
+              line.top < bounds.top - 1 || line.bottom > bounds.bottom + 1) {
+            errors.push(field.innerText);
+          }
+        }
+      }
+      const unit = measure.lastElementChild;
+      if (unit && /^(tablespoons?|teaspoons?)$/.test(unit.textContent)) {
+        const range = document.createRange();
+        range.selectNodeContents(unit);
+        const lines = Array.from(range.getClientRects());
+        if (lines.some(line => line.top !== lines[0].top)) errors.push(measure.innerText);
+      }
+    }
+    return errors;
+  });
+  assert.deepEqual(problems, [], `Ingredient layout at ${width}px: ${problems.join(", ")}`);
+}
 
 async function checkBounds(locator, width) {
   const box = await locator.boundingBox();
@@ -67,6 +106,15 @@ try {
         }
         const rows = await card.locator("li").allInnerTexts();
         assert.deepEqual(rows.map((line) => line.trim().replace(/\s+/g, " ")), recipe.ingredients);
+        const more = card.getByRole("button", { name: "Show more" });
+        await more.waitFor();
+        const directions = card.locator("p");
+        const collapsedHeight = await directions.evaluate(node => node.parentElement.clientHeight);
+        await more.click();
+        assert.equal(await directions.innerText(), recipe.summary);
+        assert(await directions.evaluate(node => node.parentElement.clientHeight) > collapsedHeight);
+        await card.getByRole("button", { name: "Show less" }).click();
+        assert.equal(await directions.evaluate(node => node.parentElement.clientHeight), collapsedHeight);
       }
       const overflow = await cards.evaluateAll((elements) =>
         elements.flatMap((element) =>
@@ -99,9 +147,13 @@ try {
       const scale = card.getByRole("combobox", { name: "Batch size" });
       assert.equal(await scale.inputValue(), "1");
       if (recipe) {
+        await checkIngredients(card, width);
+        await scale.selectOption("0.5");
+        await checkIngredients(card, width);
         await scale.selectOption("1.5");
+        await checkIngredients(card, width);
         const vegetables = card.locator("li").filter({ hasText: "finely chopped fresh vegetables" });
-        assert.deepEqual(await vegetables.locator("span").allTextContents(), ["3", "cups", "finely chopped fresh vegetables"]);
+        assert.equal(await vegetables.innerText(), "3 cups\nfinely chopped fresh vegetables");
         await checkPage();
       } else {
         await scale.selectOption("2");

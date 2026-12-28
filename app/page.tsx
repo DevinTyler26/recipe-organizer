@@ -15,6 +15,7 @@ import { useRouter } from "next/navigation";
 import { useShoppingList } from "@/components/shopping-list-context";
 import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { RecipeIngredients } from "@/components/recipe-ingredients";
+import { RecipeDirections } from "@/components/recipe-directions";
 import { AppNav } from "@/components/app-nav";
 import { useToast } from "@/components/toast-provider";
 import { displayAmount, parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
@@ -236,12 +237,6 @@ const parseTagsInput = (value: string) => dedupeTags(value.split(/,|\n/));
 const ensureTagsArray = (tags?: string[]) =>
   dedupeTags(Array.isArray(tags) ? tags : []);
 
-const FILTER_HIGHLIGHT_CLASSES: Record<"all" | "favorites" | "mine", string> = {
-  all: "bg-slate-900 shadow-lg",
-  favorites: "bg-rose-500 shadow-lg",
-  mine: "bg-amber-500 shadow-lg",
-};
-
 const normalizeRecipeOwner = (owner: StoredRecipe["owner"]): RecipeOwner => {
   if (!owner || typeof owner !== "object") {
     return null;
@@ -343,6 +338,11 @@ export default function HomePage() {
   } = useCollaborationUI();
   const [recipes, setRecipes] = useState<Recipe[]>(starterRecipes);
   const [form, setForm] = useState(emptyForm);
+  const [showRequiredErrors, setShowRequiredErrors] = useState(false);
+  const missingTitle = showRequiredErrors && !form.title.trim();
+  const missingIngredients = showRequiredErrors && shoppingIngredients(
+    parseRecipeIngredients(form.ingredients, form.originalIngredients)
+  ).length === 0;
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [favoriteUpdatingId, setFavoriteUpdatingId] = useState<string | null>(
@@ -351,6 +351,8 @@ export default function HomePage() {
   const [deletingRecipeId, setDeletingRecipeId] = useState<string | null>(null);
   const [leavingRecipeId, setLeavingRecipeId] = useState<string | null>(null);
   const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
+  const [isAddingRecipe, setIsAddingRecipe] = useState(false);
+  const showRecipeForm = isAddingRecipe || editingRecipeId !== null;
   const [pendingDeletionRecipe, setPendingDeletionRecipe] =
     useState<Recipe | null>(null);
   const [actionsMenuRecipeId, setActionsMenuRecipeId] = useState<string | null>(
@@ -377,6 +379,7 @@ export default function HomePage() {
     "default"
   );
   const [sortPreferenceLoaded, setSortPreferenceLoaded] = useState(false);
+  const [showDragHint, setShowDragHint] = useState(false);
   const [draggingRecipeId, setDraggingRecipeId] = useState<string | null>(null);
   const [isClientOnline, setIsClientOnline] = useState(() => {
     if (typeof window === "undefined") {
@@ -386,8 +389,9 @@ export default function HomePage() {
   });
   const recipeUpdateLedgerRef = useRef<Map<string, string>>(new Map());
   const hasPrimedRecipeLedgerRef = useRef(false);
-  const recipeFormRef = useRef<HTMLFormElement | null>(null);
+  const recipeDialogRef = useRef<HTMLDialogElement | null>(null);
   const recipeTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const ingredientsInputRef = useRef<HTMLTextAreaElement | null>(null);
   const offlineRecipeMutationsRef = useRef<OfflineRecipeMutation[]>([]);
   const offlineRecipeQueueHydratedRef = useRef(false);
   const offlineRecipeQueueFlushInFlightRef = useRef(false);
@@ -796,6 +800,8 @@ export default function HomePage() {
   }, [isAuthenticated, isClientOnline, showToast, updateOfflineRecipeQueue]);
 
   const resetFormState = useCallback(() => {
+    setShowRequiredErrors(false);
+    setIsAddingRecipe(false);
     setForm(emptyForm);
     setEditingRecipeId(null);
   }, []);
@@ -1043,10 +1049,8 @@ export default function HomePage() {
     const tags = parseTagsInput(form.tags);
 
     if (!trimmedTitle || shoppingIngredients(ingredients).length === 0) {
-      showToast(
-        "Add a title and at least one ingredient to save a recipe.",
-        "error"
-      );
+      setShowRequiredErrors(true);
+      (trimmedTitle ? ingredientsInputRef : recipeTitleInputRef).current?.focus();
       return;
     }
 
@@ -1651,27 +1655,25 @@ export default function HomePage() {
   );
 
   const handleEditRecipe = useCallback((recipe: Recipe) => {
+    setShowRequiredErrors(false);
     setEditingRecipeId(recipe.id);
     setForm(recipeToForm(recipe));
   }, []);
 
   useEffect(() => {
-    if (!editingRecipeId || typeof window === "undefined") {
-      return;
-    }
-    const formElement = recipeFormRef.current;
-    if (!formElement) {
-      return;
-    }
-    const prefersMobileLayout = window.matchMedia("(max-width: 767px)");
-    if (!prefersMobileLayout.matches) {
-      return;
-    }
-    window.requestAnimationFrame(() => {
-      formElement.scrollIntoView({ behavior: "smooth", block: "start" });
-      recipeTitleInputRef.current?.focus({ preventScroll: true });
-    });
-  }, [editingRecipeId]);
+    const dialog = recipeDialogRef.current;
+    if (!showRecipeForm || !dialog) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    recipeTitleInputRef.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [showRecipeForm]);
 
   const requestDeleteRecipe = useCallback((recipe: Recipe) => {
     setPendingDeletionRecipe(recipe);
@@ -1861,22 +1863,22 @@ export default function HomePage() {
     [baseLibrary, sortMode]
   );
   const isSearching = Boolean(recipeSearch.trim());
+  const selectedSort = RECIPE_SORT_OPTIONS.find(([value]) => value === sortMode);
   const matchingRecipes = useMemo(
     () => searchRecipes(displayedRecipes, recipeSearch),
     [displayedRecipes, recipeSearch]
   );
   const showRecipeSkeletons = isAuthenticated && !recipesLoaded;
-  const librarySummary = showRecipeSkeletons
-    ? "Loading recipes…"
-    : libraryFilter === "favorites"
-    ? `${favoriteCount} favorite${favoriteCount === 1 ? "" : "s"}`
-    : libraryFilter === "mine"
-    ? currentUserId
-      ? `${ownedCount} owned`
-      : "Sign in to see owned recipes"
-    : `${orderedRecipes.length} saved`;
   const canDragReorder =
     !isSearching && sortMode === "default" && displayedRecipes.length > 1;
+
+  useEffect(() => {
+    if (!sortPreferenceLoaded || !canDragReorder) return;
+    const key = "recipe-library-drag-hint-seen";
+    if (window.localStorage.getItem(key)) return;
+    setShowDragHint(true);
+    window.localStorage.setItem(key, "1");
+  }, [canDragReorder, sortPreferenceLoaded]);
 
   useEffect(() => {
     if (!canDragReorder && draggingRecipeId) {
@@ -1983,6 +1985,7 @@ export default function HomePage() {
         return next;
       });
       const orderedIds = nextOrderIds;
+      setShowDragHint(false);
       if (isAuthenticated && orderedIds.length > 0) {
         if (isClientOnline) {
           void persistRecipeOrder(orderedIds);
@@ -2071,57 +2074,45 @@ export default function HomePage() {
       <main className="mx-auto flex w-full max-w-5xl flex-col gap-10">
         <AppNav />
 
-        <section className="mt-2 grid grid-cols-1 gap-10 lg:grid-cols-[1.1fr_0.9fr]">
-          <form
-            ref={recipeFormRef}
-            onSubmit={handleSubmit}
-            className="rounded-3xl border border-white/70 bg-white/90 p-8 shadow-xl shadow-amber-100/60 backdrop-blur"
-          >
+        <dialog
+          ref={recipeDialogRef}
+          aria-labelledby="recipe-form-heading"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!isSaving) resetFormState();
+          }}
+          className="m-auto max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-5xl overflow-y-auto overscroll-contain rounded-3xl bg-white text-slate-900 shadow-2xl backdrop:bg-slate-900/40"
+        >
+          <form onSubmit={handleSubmit} className="px-4 py-3 sm:p-6">
             <div className="flex items-center justify-between gap-4">
-              <h2 className="text-2xl font-semibold text-slate-900">
-                Add a recipe
+              <h2 id="recipe-form-heading" className="text-2xl font-semibold text-slate-900">
+                {editingRecipeId ? "Edit recipe" : "Add recipe"}
               </h2>
-              <span className="text-xs font-semibold uppercase tracking-[0.3em] text-amber-500">
-                Fresh entry
-              </span>
+              <button
+                type="button"
+                aria-label="Close recipe form"
+                disabled={isSaving}
+                onClick={resetFormState}
+                className="size-11 rounded-full text-2xl text-slate-500 hover:bg-slate-100"
+              >
+                ×
+              </button>
             </div>
-            <p className="mt-2 text-sm text-slate-500">
-              Enter one ingredient per line. Commas keep prep notes like
-              “1 onion, diced” together. End section headings with a colon to
-              leave them off your shopping list.
-            </p>
-            {!isAuthenticated && (
-              <div className="mt-4 rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 px-4 py-3 text-sm text-rose-600">
-                Sign in to sync recipes across devices.
-              </div>
-            )}
-            <div className="mt-6 space-y-5">
+            <div className="mt-1 grid gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-4">
               <label className="block text-sm font-medium text-slate-700">
-                Recipe title
+                Recipe title <span aria-hidden="true" className="text-red-600">*</span>
                 <input
                   ref={recipeTitleInputRef}
+                  aria-required="true"
+                  aria-invalid={missingTitle}
                   value={form.title}
                   onChange={(event) =>
                     setForm((prev) => ({ ...prev, title: event.target.value }))
                   }
-                  className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100 aria-invalid:border-red-500 aria-invalid:focus:border-red-500 aria-invalid:bg-red-50 aria-invalid:focus:ring-red-100"
                   placeholder="Charred corn tacos"
                 />
-              </label>
-              <label className="block text-sm font-medium text-slate-700">
-                Quick notes (optional)
-                <textarea
-                  value={form.summary}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      summary: event.target.value,
-                    }))
-                  }
-                  className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
-                  rows={2}
-                  placeholder="Add marinade steps, oven temps, plating ideas..."
-                />
+                {missingTitle && <span role="alert" className="text-xs text-red-700">Enter a recipe title.</span>}
               </label>
               <label className="block text-sm font-medium text-slate-700">
                 Tags (optional)
@@ -2133,16 +2124,34 @@ export default function HomePage() {
                       tags: event.target.value,
                     }))
                   }
-                  className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
                   placeholder="Weeknight, Vegetarian, Meal prep"
                 />
-                <p className="mt-1 text-xs text-slate-400">
-                  Separate with commas or line breaks.
-                </p>
               </label>
               <label className="block text-sm font-medium text-slate-700">
-                Ingredients list
+                Directions &amp; notes (optional)
                 <textarea
+                  value={form.summary}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      summary: event.target.value,
+                    }))
+                  }
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100 h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-[clamp(14rem,calc(100dvh-21.5rem),38rem)]"
+                  rows={5}
+                  placeholder="Add cooking steps, times and temperatures…"
+                />
+              </label>
+              <label className="block text-sm font-medium text-slate-700 sm:flex sm:flex-col">
+                <span>Ingredients list <span aria-hidden="true" className="text-red-600">*</span></span>
+                <span className={`block text-xs font-normal ${missingIngredients ? "text-red-700" : "text-slate-500"}`}>
+                  {missingIngredients ? "Add at least one ingredient." : "One per line. End section headings with a colon."}
+                </span>
+                <textarea
+                  ref={ingredientsInputRef}
+                  aria-required="true"
+                  aria-invalid={missingIngredients}
                   value={form.ingredients}
                   onPaste={(event) => {
                     if (!form.splitNextPaste) return;
@@ -2169,27 +2178,27 @@ export default function HomePage() {
                       ingredients: event.target.value,
                     }))
                   }
-                  className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-auto sm:flex-1 focus:border-rose-400 focus:ring-4 focus:ring-rose-100 aria-invalid:border-red-500 aria-invalid:focus:border-red-500 aria-invalid:bg-red-50 aria-invalid:focus:ring-red-100"
                   rows={6}
                   placeholder={
                     "2 limes\nSalt\n4 ears corn\n2 tablespoons unsalted butter\n1 tablespoon olive oil\n1 medium white onion\n2 cloves garlic\n3 tablespoons chopped epazote\n1/2 cup crumbled cotija cheese\n1/4 teaspoon chili powder\n12 small (6-inch) soft corn tortillas"
                   }
                 />
               </label>
-              <label className="flex items-center gap-2 text-sm text-slate-600">
+              <label className="flex items-center gap-2 text-sm text-slate-600 sm:col-start-2">
                 <input
                   type="checkbox"
-                  className="h-4 w-4 accent-slate-900"
+                  className="h-4 w-4 shrink-0 accent-slate-900"
                   checked={form.splitNextPaste}
                   onChange={(event) => {
                     const splitNextPaste = event.currentTarget.checked;
                     setForm((prev) => ({ ...prev, splitNextPaste }));
                   }}
                 />
-                Split my next ingredient paste at every comma
+                Separate items at commas
               </label>
               {showShareCollaboratorToggle && (
-                <label className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-700 shadow-inner shadow-white/70">
+                <label className="flex items-start gap-3 rounded-2xl sm:col-span-2 border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-700 shadow-inner shadow-white/70">
                   <input
                     type="checkbox"
                     className="mt-1 h-5 w-5 rounded border-slate-300 text-rose-500 focus:ring-rose-400"
@@ -2210,7 +2219,7 @@ export default function HomePage() {
                 </label>
               )}
             </div>
-            <div className="mt-6 flex flex-wrap items-center gap-4">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
                 type="submit"
                 disabled={isSaving}
@@ -2227,40 +2236,90 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={resetFormState}
-                disabled={isSaving && Boolean(editingRecipeId)}
+                disabled={isSaving}
                 className="inline-flex items-center justify-center rounded-2xl border border-transparent bg-white/60 px-4 py-3 text-sm font-semibold text-slate-600 shadow-inner shadow-white/60 transition hover:border-slate-200"
               >
-                {editingRecipeId ? "Cancel editing" : "Reset"}
+                {editingRecipeId ? "Cancel editing" : "Cancel"}
               </button>
             </div>
           </form>
+        </dialog>
 
+        <section className="mt-2">
           <div className="rounded-3xl border border-white/70 bg-white/85 p-4 shadow-xl shadow-slate-200/70 backdrop-blur sm:p-8">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="flex flex-col gap-1 sm:flex-1">
-                <h2 className="text-2xl font-semibold text-slate-900">
-                  Recipe library
-                </h2>
-                <span className="text-sm font-medium text-slate-500">
-                  {isSyncing ? "Syncing…" : librarySummary}
-                </span>
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <h2 className="text-base font-semibold text-slate-900 min-[360px]:text-xl min-[410px]:text-2xl">
+                    Recipe library
+                  </h2>
+                  {(isSyncing || showRecipeSkeletons) && (
+                    <span role="status" className="text-sm font-medium text-slate-500">
+                      {isSyncing ? "Syncing…" : "Loading recipes…"}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => setIsAddingRecipe(true)}
+                  className="shrink-0 rounded-xl bg-slate-900 px-2 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700"
+                >
+                  + Add recipe
+                </button>
               </div>
-              <div className="flex flex-col items-start gap-3 sm:items-end sm:flex-1">
+              <div className="min-w-0">
+                <label
+                  htmlFor="recipe-search"
+                  className="sr-only"
+                >
+                  Search recipes
+                </label>
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-rose-400">
+                  <span
+                    aria-hidden="true"
+                    className="relative mr-1 size-3.5 shrink-0 rounded-full border-2 border-slate-400 after:absolute after:-bottom-1 after:-right-1 after:h-1.5 after:w-0.5 after:-rotate-45 after:rounded-full after:bg-slate-400"
+                  />
+                  <input
+                    id="recipe-search"
+                    type="search"
+                    value={recipeSearch}
+                    onChange={(event) => setRecipeSearch(event.target.value)}
+                    placeholder="Search titles, ingredients, or tags"
+                    className="min-w-0 flex-1 bg-transparent py-2 text-sm text-slate-900 outline-none"
+                  />
+                  {recipeSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRecipeSearch("")}
+                      className="rounded-lg px-2 py-1 text-sm font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {isSearching && (
+                  <p role="status" className="mt-2 text-sm text-slate-500">
+                    {matchingRecipes.length} matching {matchingRecipes.length === 1 ? "recipe" : "recipes"}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="inline-flex max-w-full rounded-2xl border border-slate-200 bg-white/80 p-1 text-xs font-semibold text-slate-500">
                   <button
                     type="button"
                     aria-pressed={libraryFilter === "all"}
                     onClick={() => setLibraryFilter("all")}
-                    className={`relative isolate overflow-hidden rounded-xl px-4 py-2 transition ${
+                    className={`relative isolate overflow-hidden rounded-xl px-3 py-2 transition ${
                       libraryFilter === "all"
-                        ? "text-white"
+                        ? "text-rose-800"
                         : "text-slate-500 hover:text-slate-900"
                     }`}
                   >
                     {libraryFilter === "all" && (
                       <motion.span
                         layoutId="libraryFilterHighlight"
-                        className={`pointer-events-none absolute inset-0 rounded-xl ${FILTER_HIGHLIGHT_CLASSES.all}`}
+                        className="pointer-events-none absolute inset-0 rounded-xl bg-rose-100"
                         transition={{
                           type: "spring",
                           stiffness: 500,
@@ -2276,16 +2335,16 @@ export default function HomePage() {
                     type="button"
                     aria-pressed={libraryFilter === "favorites"}
                     onClick={() => setLibraryFilter("favorites")}
-                    className={`relative isolate overflow-hidden rounded-xl px-4 py-2 transition ${
+                    className={`relative isolate overflow-hidden rounded-xl px-3 py-2 transition ${
                       libraryFilter === "favorites"
-                        ? "text-white"
+                        ? "text-rose-800"
                         : "text-slate-500 hover:text-slate-900"
                     }`}
                   >
                     {libraryFilter === "favorites" && (
                       <motion.span
                         layoutId="libraryFilterHighlight"
-                        className={`pointer-events-none absolute inset-0 rounded-xl ${FILTER_HIGHLIGHT_CLASSES.favorites}`}
+                        className="pointer-events-none absolute inset-0 rounded-xl bg-rose-100"
                         transition={{
                           type: "spring",
                           stiffness: 500,
@@ -2307,16 +2366,16 @@ export default function HomePage() {
                         : "Sign in to filter by owner"
                     }
                     onClick={() => currentUserId && setLibraryFilter("mine")}
-                    className={`relative isolate overflow-hidden rounded-xl px-4 py-2 transition ${
+                    className={`relative isolate overflow-hidden rounded-xl px-3 py-2 transition ${
                       libraryFilter === "mine" && currentUserId
-                        ? "text-white"
+                        ? "text-rose-800"
                         : "text-slate-500 hover:text-slate-900"
                     } ${!currentUserId ? "cursor-not-allowed opacity-50" : ""}`}
                   >
                     {libraryFilter === "mine" && currentUserId && (
                       <motion.span
                         layoutId="libraryFilterHighlight"
-                        className={`pointer-events-none absolute inset-0 rounded-xl ${FILTER_HIGHLIGHT_CLASSES.mine}`}
+                        className="pointer-events-none absolute inset-0 rounded-xl bg-rose-100"
                         transition={{
                           type: "spring",
                           stiffness: 500,
@@ -2329,54 +2388,28 @@ export default function HomePage() {
                     </span>
                   </button>
                 </div>
-                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-                  Sort by
-                  <select
-                    value={sortMode}
-                    onChange={(event) => setSortMode(event.target.value as RecipeSortMode)}
-                    className="max-w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
-                  >
-                    {RECIPE_SORT_OPTIONS.map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
-                </label>
-                {canDragReorder && (
-                  <p className="text-xs text-slate-400">Drag to rearrange recipes.</p>
-                )}
+                <div className="flex flex-col gap-1">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                    Sort by
+                    <span className="relative inline-flex w-28 items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-600 focus-within:outline-2 focus-within:outline-rose-400">
+                      <span aria-hidden="true">{selectedSort?.[2]}</span>
+                      <span aria-hidden="true" className="mb-1 size-1.5 rotate-45 border-b border-r" />
+                      <select
+                        value={sortMode}
+                        onChange={(event) => setSortMode(event.target.value as RecipeSortMode)}
+                        className="absolute inset-0 size-full cursor-pointer opacity-0"
+                      >
+                        {RECIPE_SORT_OPTIONS.map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                    </span>
+                  </label>
+                  {canDragReorder && showDragHint && (
+                    <p className="text-xs text-slate-400">Drag to rearrange recipes.</p>
+                  )}
+                </div>
               </div>
-            </div>
-            <div className="mt-5">
-              <label
-                htmlFor="recipe-search"
-                className="mb-1 block text-sm font-semibold text-slate-700"
-              >
-                Search recipes
-              </label>
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-rose-400">
-                <input
-                  id="recipe-search"
-                  type="search"
-                  value={recipeSearch}
-                  onChange={(event) => setRecipeSearch(event.target.value)}
-                  placeholder="Search titles, ingredients, or tags"
-                  className="min-w-0 flex-1 bg-transparent py-2 text-sm text-slate-900 outline-none"
-                />
-                {recipeSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setRecipeSearch("")}
-                    className="rounded-lg px-2 py-1 text-sm font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-400"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              {isSearching && (
-                <p role="status" className="mt-2 text-sm text-slate-500">
-                  {matchingRecipes.length} matching {matchingRecipes.length === 1 ? "recipe" : "recipes"}
-                </p>
-              )}
             </div>
             <div
               className="mt-6 space-y-4"
@@ -2466,7 +2499,7 @@ export default function HomePage() {
                       } ${isActionsMenuOpen ? "z-40" : "z-0"}`}
                     >
                       <div
-                        className="absolute right-4 top-4 z-20 sm:right-5 sm:top-5"
+                        className="absolute right-4 top-3 z-20 sm:right-5 sm:top-4"
                         data-recipe-actions="true"
                       >
                         <button
@@ -2617,10 +2650,15 @@ export default function HomePage() {
                           </div>
                         )}
                       </div>
-                      <div className="flex flex-col gap-4 pr-10 sm:flex-row sm:items-start sm:justify-between sm:pr-12">
+                      <div className="min-h-10">
                         <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-lg font-semibold text-slate-900">
+                          <div className="flex min-h-10 flex-wrap items-start gap-2 pr-10 sm:pr-12">
+                            {recipe.isFavorite && (
+                              <span role="img" aria-label="Favorite" className="text-lg text-amber-500">
+                                ★
+                              </span>
+                            )}
+                            <h3 className="min-w-0 flex-1 text-lg font-semibold text-slate-900">
                               {recipe.title}
                             </h3>
                             {isSharedRecipe && (
@@ -2629,11 +2667,7 @@ export default function HomePage() {
                               </span>
                             )}
                           </div>
-                          {recipe.summary && (
-                            <p className="mt-1 text-sm text-slate-500">
-                              {recipe.summary}
-                            </p>
-                          )}
+                          {recipe.summary && <RecipeDirections key={recipe.summary} text={recipe.summary} />}
                           {recipe.tags.length > 0 && (
                             <div className="mt-2 flex flex-wrap items-center gap-2 pb-1">
                               {recipe.tags.map((tag, index) => (
@@ -2647,11 +2681,6 @@ export default function HomePage() {
                             </div>
                           )}
                         </div>
-                        {isAuthenticated && recipe.isFavorite && (
-                          <span className="shrink-0 self-start rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-600">
-                            Favorited
-                          </span>
-                        )}
                       </div>
                       <RecipeIngredients
                         ingredients={recipe.ingredients}

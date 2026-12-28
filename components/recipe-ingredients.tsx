@@ -37,9 +37,11 @@ export function RecipeIngredients({ ingredients, onSend }: Props) {
           }
           const { amount, unit, name } = ingredientRow(ingredient);
           return (
-            <li key={index} className="grid min-h-11 grid-cols-[3rem_3.5rem_minmax(0,1fr)] items-center gap-1 border-t border-rose-100 py-2">
-              <span className="text-right font-semibold tabular-nums [overflow-wrap:anywhere] text-slate-900">{amount}</span>
-              <span className="text-slate-500 [overflow-wrap:anywhere]">{unit}</span>
+            <li key={index} className="grid min-h-11 grid-cols-[min(7.25rem,55%)_minmax(0,1fr)] items-baseline gap-2 border-t border-rose-100 py-2">
+              <span className="[overflow-wrap:anywhere]">
+                <span className="font-semibold tabular-nums text-slate-900">{amount}</span>
+                {unit && <> <span className="text-slate-500">{unit}</span></>}
+              </span>
               <span className="[overflow-wrap:anywhere]">{name}</span>
             </li>
           );
