@@ -1,3 +1,4 @@
+import type { ShoppingCategory } from "./shopping-list-categories";
 import { shoppingLabel } from "./ingredient-label";
 import { nextShoppingListTopOrder } from "./shopping-list-order";
 
@@ -21,6 +22,7 @@ export type ShoppingListRecord = {
 export type ShoppingListState = Record<string, ShoppingListRecord>;
 
 export type ShoppingListItem = {
+  category?: ShoppingCategory;
   id: string;
   storageKey: string;
   label: string;

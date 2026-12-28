@@ -41,9 +41,7 @@ async function openList(id) {
 
 async function add(page, value) {
   const input = page.getByPlaceholder("e.g. 2 cups baby spinach");
-  if (!await input.isVisible()) {
-    await page.getByText("+ Add ingredient", { exact: true }).click();
-  }
+  await input.waitFor();
   await input.fill(value);
   await page.getByText("Add item", { exact: true }).click();
 }

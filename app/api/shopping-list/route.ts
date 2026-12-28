@@ -1,3 +1,4 @@
+import { isCategory, type CategoryPreferences } from "@/lib/shopping-list-categories";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { planShoppingListAddOrders } from "@/lib/shopping-list-order";
@@ -28,6 +29,17 @@ export async function GET() {
     where: { ownerId: { in: ownerScope } },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
   });
+
+  const preferences = await prisma.shoppingCategoryPreference.findMany({
+    where: { ownerId: { in: ownerScope } },
+  });
+  const categoriesByOwner = new Map<string, CategoryPreferences>();
+  for (const { ownerId, normalizedLabel, category } of preferences) {
+    if (!isCategory(category)) continue;
+    const saved = categoriesByOwner.get(ownerId) ?? Object.create(null);
+    saved[normalizedLabel] = category;
+    categoriesByOwner.set(ownerId, saved);
+  }
 
   const ownerRecords = await prisma.user.findMany({
     where: { id: { in: ownerScope } },
@@ -97,6 +109,7 @@ export async function GET() {
       ownerDisplayName,
       isSelf: ownerId === user.id,
       state: groupedByOwner[ownerId] ?? {},
+      categoryPreferences: categoriesByOwner.get(ownerId) ?? {},
     };
   });
 

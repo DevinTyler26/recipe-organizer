@@ -1,3 +1,4 @@
+import { isCategory, type ShoppingCategory } from "@/lib/shopping-list-categories";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 
@@ -44,6 +45,7 @@ type ParsedBatchOperation =
   | { kind: "REMOVE_ITEM"; ownerId: string; normalizedLabel: string }
   | { kind: "CLEAR_LIST"; ownerId: string }
   | { kind: "REORDER_ITEMS"; ownerId: string; order: string[] }
+  | { kind: "SET_CATEGORY"; ownerId: string; normalizedLabel: string; category: ShoppingCategory | null }
   | { kind: "UPDATE_QUANTITY"; ownerId: string; label: string; quantity: string; group?: string }
   | {
       kind: "SET_CROSSED_OFF";
@@ -148,6 +150,15 @@ function parseOperation(
   switch (kind) {
     case "ADD_ITEMS":
       return parseAddItemsOperation(operationRecord, index, fallbackOwnerId);
+    case "SET_CATEGORY": {
+      const { category } = operationRecord;
+      if (category !== null && !isCategory(category)) {
+        throw new BatchOperationError(`Operation ${index + 1} has an invalid category`);
+      }
+      const ownerId = resolveOwnerId(operationRecord.ownerId, fallbackOwnerId, index);
+      const normalizedLabel = normalizeLabelInput(operationRecord.label, index);
+      return { kind, ownerId, normalizedLabel, category };
+    }
     case "REMOVE_MEASUREMENT": {
       const { group } = operationRecord;
       if (typeof group !== "string" || !group.trim()) {
@@ -390,6 +401,19 @@ async function applyOperation(
     case "ADD_ITEMS":
       await applyAddItems(tx, operation, userId);
       return;
+    case "SET_CATEGORY": {
+      const { ownerId, normalizedLabel, category } = operation;
+      if (category === null) {
+        await tx.shoppingCategoryPreference.deleteMany({ where: { ownerId, normalizedLabel } });
+      } else {
+        await tx.shoppingCategoryPreference.upsert({
+          where: { ownerId_normalizedLabel: { ownerId, normalizedLabel } },
+          create: { ownerId, normalizedLabel, category },
+          update: { category },
+        });
+      }
+      return;
+    }
     case "REMOVE_MEASUREMENT":
       await tx.shoppingListEntry.deleteMany({
         where: await measurementWhere(tx, operation.ownerId, operation.normalizedLabel, operation.group),

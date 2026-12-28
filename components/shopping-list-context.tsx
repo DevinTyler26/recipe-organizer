@@ -1,5 +1,6 @@
 "use client";
 
+import { isCategory, readCategoryPreferences, setCategory, type ShoppingCategory, type CategoryPreferences } from "@/lib/shopping-list-categories";
 import {
   createContext,
   useCallback,
@@ -52,13 +53,14 @@ type ShoppingListContextValue = {
   addItems: (
     items: IncomingIngredient[],
     ownerId?: string,
-    options?: { position?: "start" | "end"; ignorePantry?: boolean; restoreMeasurement?: boolean }
+    options?: AddItemsOptions
   ) => AddItemsResult;
   removeItem: (key: string, ownerId?: string, group?: string) => void;
   clearList: (ownerId?: string) => void;
   reorderItems: (keys: string[], ownerId?: string) => void;
   setCrossedOff: (key: string, crossed: boolean, ownerId?: string) => void;
   getEntriesForItem: (key: string, ownerId?: string) => QuantityEntry[] | null;
+  updateCategory: (item: ShoppingListItem, category: ShoppingCategory | null) => Promise<void>;
   updateQuantity: (
     key: string,
     quantityText: string,
@@ -83,6 +85,13 @@ type ShoppingListContextValue = {
   refreshPantry: () => Promise<void>;
 };
 
+type AddItemsOptions = {
+  position?: "start" | "end";
+  ignorePantry?: boolean;
+  restoreMeasurement?: boolean;
+  highlightAdded?: boolean;
+};
+
 type AddItemsResult = {
   addedCount: number;
   skippedLabels: string[];
@@ -98,6 +107,7 @@ type SkippedIngredient = {
 
 
 type OwnerListState = {
+  categoryPreferences?: CategoryPreferences;
   ownerId: string;
   ownerLabel: string;
   ownerDisplayName: string;
@@ -122,6 +132,7 @@ type OfflineMutation = { mutationId?: string } & (
   | { kind: "REMOVE_MEASUREMENT"; ownerId: string; label: string; group: string }
   | { kind: "REMOVE_ITEM"; ownerId: string; label: string }
   | { kind: "CLEAR_LIST"; ownerId: string }
+  | { kind: "SET_CATEGORY"; ownerId: string; label: string; category: ShoppingCategory | null }
   | { kind: "REORDER_ITEMS"; ownerId: string; order: string[] }
   | {
       kind: "UPDATE_QUANTITY";
@@ -187,6 +198,23 @@ function readStoredState(): ShoppingListState {
   }
 }
 
+const LOCAL_CATEGORY_KEY = "recipe-organizer-local-category-preferences";
+
+function readLocalCategories(): CategoryPreferences {
+  if (typeof window === "undefined") return {};
+  try {
+    const saved = window.localStorage.getItem(LOCAL_CATEGORY_KEY);
+    if (saved) return readCategoryPreferences(JSON.parse(saved));
+    // Import corrections from the earlier per-item format.
+    const previous = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    return readCategoryPreferences(Object.fromEntries(
+      Object.entries(previous).map(([key, item]) => [key, (item as { category?: unknown })?.category])
+    ));
+  } catch {
+    return {};
+  }
+}
+
 const LOCAL_OWNER_ID = "local";
 const LOCAL_LIST_LABEL = "This device";
 const REMOTE_SYNC_INTERVAL_MS = 12_000;
@@ -214,6 +242,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setSelfListLabel(derivedSelfLabel);
   }, [derivedSelfLabel]);
+  const [localCategories, setLocalCategories] = useState(readLocalCategories);
   const [localStore, setLocalStore] = useState<ShoppingListState>(() =>
     readStoredState()
   );
@@ -384,6 +413,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         ownerDisplayName?: string | null;
         isSelf: boolean;
         state: ShoppingListState;
+        categoryPreferences?: unknown;
       }[];
       error?: string;
     } | null;
@@ -398,6 +428,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         (list.isSelf ? derivedSelfDisplayName : "Shared list owner"),
       isSelf: list.isSelf,
       state: reviveStore(list.state),
+      categoryPreferences: readCategoryPreferences(list.categoryPreferences),
     }));
   }, [derivedSelfDisplayName]);
 
@@ -704,8 +735,9 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (typeof window === "undefined" || isAuthenticated) return;
+    window.localStorage.setItem(LOCAL_CATEGORY_KEY, JSON.stringify(localCategories));
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(localStore));
-  }, [localStore, isAuthenticated]);
+  }, [localStore, localCategories, isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated || !isClientOnline) {
@@ -924,7 +956,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     (
       ingredients: IncomingIngredient[],
       ownerOverride?: string,
-      options?: { position?: "start" | "end"; ignorePantry?: boolean; restoreMeasurement?: boolean }
+      options?: AddItemsOptions
     ): AddItemsResult => {
       if (!ingredients.length) {
         return {
@@ -936,11 +968,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
         };
       }
       if (!isAuthenticated) {
-        const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+        const { alreadyListedLabels, restoredLabels, addedKeys } = findAddNoticeLabels(
           localStore,
           ingredients
         );
-        queueItemHighlights(LOCAL_OWNER_ID, alreadyListedLabels.map(normalizeLabel));
+        queueItemHighlights(LOCAL_OWNER_ID, [
+          ...alreadyListedLabels.map(normalizeLabel),
+          ...(options?.highlightAdded ? addedKeys : []),
+        ]);
         queueQuantityHighlights(
           LOCAL_OWNER_ID,
           findNumericQuantityChangeKeys(localStore, ingredients)
@@ -970,11 +1005,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       }
 
       if (targetOwnerId === LOCAL_OWNER_ID) {
-        const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+        const { alreadyListedLabels, restoredLabels, addedKeys } = findAddNoticeLabels(
           localStore,
           ingredients
         );
-        queueItemHighlights(targetOwnerId, alreadyListedLabels.map(normalizeLabel));
+        queueItemHighlights(targetOwnerId, [
+          ...alreadyListedLabels.map(normalizeLabel),
+          ...(options?.highlightAdded ? addedKeys : []),
+        ]);
         queueQuantityHighlights(
           targetOwnerId,
           findNumericQuantityChangeKeys(localStore, ingredients)
@@ -997,11 +1035,14 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       const skippedLabels = skipped.map((entry) => entry.label);
       const existingState =
         remoteLists.find((list) => list.ownerId === targetOwnerId)?.state ?? {};
-      const { alreadyListedLabels, restoredLabels } = findAddNoticeLabels(
+      const { alreadyListedLabels, restoredLabels, addedKeys } = findAddNoticeLabels(
         existingState,
         filtered
       );
-      queueItemHighlights(targetOwnerId, alreadyListedLabels.map(normalizeLabel));
+      queueItemHighlights(targetOwnerId, [
+        ...alreadyListedLabels.map(normalizeLabel),
+        ...(options?.highlightAdded ? addedKeys : []),
+      ]);
       queueQuantityHighlights(
         targetOwnerId,
         findNumericQuantityChangeKeys(existingState, filtered)
@@ -1336,6 +1377,37 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     [isAuthenticated, localStore, remoteLists, resolveOwnerId]
   );
 
+  const updateCategory = useCallback(
+    async (item: ShoppingListItem, category: ShoppingCategory | null) => {
+      const { ownerId, storageKey: label } = item;
+      if (ownerId === LOCAL_OWNER_ID) {
+        setLocalCategories(current => setCategory(current, label, category));
+        return;
+      }
+      const update = (choice: ShoppingCategory | null) => {
+        commitRemoteLists(lists => lists.map(list => list.ownerId === ownerId
+          ? { ...list, categoryPreferences: setCategory(list.categoryPreferences ?? {}, label, choice) }
+          : list
+        ));
+      };
+      update(category);
+      const operation = { kind: "SET_CATEGORY" as const, ownerId, label, category };
+      if (!isClientOnline) {
+        queueOfflineMutation(operation);
+        return;
+      }
+      const result = await runRemoteMutation(operation);
+      if (!result.success) {
+        const current = remoteListsRef.current.find(list => list.ownerId === ownerId);
+        if (current?.categoryPreferences?.[label] === (category ?? undefined)) {
+          update(item.category ?? null);
+        }
+        throw result.error;
+      }
+    },
+    [isClientOnline, commitRemoteLists, queueOfflineMutation, runRemoteMutation]
+  );
+
   const updateItemQuantity = useCallback(
     async (key: string, quantityText: string, group: string, ownerOverride?: string) => {
       if (!key) {
@@ -1428,6 +1500,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
           ownerDisplayName: derivedSelfDisplayName,
           isSelf: true,
           state: localStore,
+          categoryPreferences: localCategories,
         },
       ];
     }
@@ -1455,6 +1528,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
     isRemote,
     derivedSelfDisplayName,
     localListLabel,
+    localCategories,
     localStore,
     remoteLists,
     selectedOwnerId,
@@ -1658,6 +1732,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       reorderItems,
       setCrossedOff,
       getEntriesForItem,
+      updateCategory,
       updateQuantity: updateItemQuantity,
       highlightedQuantityKeys,
       clearQuantityHighlights,
@@ -1688,6 +1763,7 @@ export function ShoppingListProvider({ children }: { children: ReactNode }) {
       reorderItems,
       setCrossedOff,
       getEntriesForItem,
+      updateCategory,
       updateItemQuantity,
       highlightedQuantityKeys,
       clearQuantityHighlights,
@@ -1731,6 +1807,7 @@ function findAddNoticeLabels(
 ) {
   const alreadyListedLabels = new Set<string>();
   const restoredLabels = new Set<string>();
+  const addedKeys = new Set<string>();
   ingredients.forEach(({ value }) => {
     const parsed = parseIngredient(value);
     const key = parsed.normalizedLabel || normalizeLabel(parsed.label);
@@ -1740,9 +1817,11 @@ function findAddNoticeLabels(
 
     const existing = state[key];
     if (!existing) {
+      addedKeys.add(key);
       return;
     }
     if (existing.crossedOffAt != null) {
+      addedKeys.add(key);
       restoredLabels.add(existing.label);
       return;
     }
@@ -1769,6 +1848,7 @@ function findAddNoticeLabels(
   return {
     alreadyListedLabels: Array.from(alreadyListedLabels),
     restoredLabels: Array.from(restoredLabels),
+    addedKeys: Array.from(addedKeys),
   };
 }
 
@@ -1801,7 +1881,7 @@ function clearListState(state: ShoppingListState): ShoppingListState {
 
 function mapStateToItems(
   state: ShoppingListState,
-  meta: Pick<OwnerListState, "ownerId" | "ownerLabel" | "isSelf">
+  meta: OwnerListState
 ): ShoppingListItem[] {
   return Object.entries(state)
     .map(([key, record]) => {
@@ -1809,6 +1889,7 @@ function mapStateToItems(
       return {
         id: `${meta.ownerId}:${key}`,
         storageKey: key,
+        category: meta.categoryPreferences?.[key],
         label: record.label,
         quantities,
         unitSummary: quantities.map(part => part.unitSummary).join(" + "),
@@ -2045,6 +2126,7 @@ function hydrateCachedOwnerList(value: unknown): OwnerListState | null {
     ownerDisplayName?: unknown;
     isSelf?: unknown;
     state?: unknown;
+    categoryPreferences?: unknown;
   };
   const ownerId =
     typeof record.ownerId === "string" && record.ownerId.trim().length
@@ -2069,6 +2151,7 @@ function hydrateCachedOwnerList(value: unknown): OwnerListState | null {
     ownerDisplayName,
     isSelf: record.isSelf === true,
     state: revivedState,
+    categoryPreferences: readCategoryPreferences(record.categoryPreferences),
   };
 }
 
@@ -2087,6 +2170,7 @@ function persistRemoteListCache(lists: OwnerListState[]) {
       ownerDisplayName: list.ownerDisplayName,
       isSelf: list.isSelf,
       state: list.state,
+      categoryPreferences: list.categoryPreferences,
     }));
     window.localStorage.setItem(REMOTE_LIST_CACHE_KEY, JSON.stringify(payload));
   } catch (error) {
@@ -2186,6 +2270,12 @@ function hydrateOfflineMutation(value: unknown): OfflineMutation | null {
         return null;
       }
       return { kind: "REORDER_ITEMS", ownerId, order };
+    }
+    case "SET_CATEGORY": {
+      const { label, category } = record;
+      if (typeof label !== "string" || !label.trim()) return null;
+      if (category !== null && !isCategory(category)) return null;
+      return { kind, ownerId, label, category };
     }
     case "UPDATE_QUANTITY": {
       const label =

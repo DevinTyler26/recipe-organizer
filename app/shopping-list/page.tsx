@@ -1,5 +1,7 @@
 "use client";
 
+import { CategoryHeading, ShoppingSortControls, CategoryPicker, useCategoryItemOrder, useShoppingView } from "./category-controls";
+import { groupShoppingItems } from "@/lib/shopping-list-categories";
 import Link from "next/link";
 import { signIn, useSession } from "next-auth/react";
 import { AnimatePresence, motion, type Transition } from "framer-motion";
@@ -43,7 +45,7 @@ import {
   type ShoppingListItem,
 } from "@/lib/shopping-list";
 
-import { QuantityPill } from "./quantity-pill";
+import { QuantityRow } from "./quantity-pill";
 
 const SWIPE_TRIGGER_THRESHOLD = 64;
 const SWIPE_MAX_OFFSET = 120;
@@ -166,6 +168,18 @@ const fallbackUndoIngredient = (
   ];
 };
 
+function revealHighlight(list: HTMLElement | null, target: HTMLElement | undefined) {
+  if (!list || !target) return;
+  const bounds = list.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  const bottom = Math.min(bounds.bottom, window.visualViewport?.height ?? window.innerHeight);
+  if (rect.top >= bounds.top && rect.bottom <= bottom) return;
+  list.scrollBy({
+    top: (rect.top + rect.bottom - bounds.top - bottom) / 2,
+    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  });
+}
+
 export default function ShoppingListPage() {
   const { status } = useSession();
   const isAuthenticated = status === "authenticated";
@@ -179,6 +193,7 @@ export default function ShoppingListPage() {
     reorderItems,
     setCrossedOff,
     getEntriesForItem,
+    updateCategory,
     updateQuantity,
     isSyncing,
     externalUpdateNotice,
@@ -195,10 +210,11 @@ export default function ShoppingListPage() {
   } = useShoppingList();
   const { showToast } = useToast();
   const { refreshCollaborations } = useCollaborationUI();
+  const view = useShoppingView();
   const [hasHydrated, setHasHydrated] = useState(false);
   const [isConfirmingClear, setIsConfirmingClear] = useState(false);
+  const [expandedLabel, setExpandedLabel] = useState<string | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
-  const [isQuickAddActive, setIsQuickAddActive] = useState(false);
   const [quickAddDraft, setQuickAddDraft] = useState("");
   const [quickAddError, setQuickAddError] = useState<string | null>(null);
   const [pantryDraft, setPantryDraft] = useState("");
@@ -206,6 +222,7 @@ export default function ShoppingListPage() {
   const [isPantrySaving, setIsPantrySaving] = useState(false);
   const [removingPantryId, setRemovingPantryId] = useState<string | null>(null);
   const swipeSessionRef = useRef<SwipeSession | null>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
   const quickAddInputRef = useRef<HTMLInputElement | null>(null);
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -220,6 +237,7 @@ export default function ShoppingListPage() {
   const activeList =
     lists.find((list) => list.ownerId === selectedListId) ?? lists[0] ?? null;
   const activeOwnerId = activeList?.ownerId ?? null;
+  const { itemOrder, reorderCategoryItems } = useCategoryItemOrder(activeOwnerId);
   const activeQuantityHighlightKeys = useMemo(
     () =>
       activeOwnerId
@@ -242,16 +260,7 @@ export default function ShoppingListPage() {
         button.dataset.quantityHighlightKey ?? ""
       )
     );
-    const hasVisibleHighlight = highlightedButtons.some((button) => {
-      const rect = button.getBoundingClientRect();
-      return rect.bottom > 0 && rect.top < window.innerHeight;
-    });
-    if (!hasVisibleHighlight && highlightedButtons[0]) {
-      highlightedButtons[0].scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }
+    revealHighlight(listScrollRef.current, highlightedButtons.at(-1));
     const timeout = window.setTimeout(
       () => clearQuantityHighlights(activeQuantityHighlightKeys),
       2000
@@ -275,26 +284,20 @@ export default function ShoppingListPage() {
     if (!hasHydrated || !activeItemHighlightKeys.length) {
       return;
     }
-    const highlightedRows = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-item-highlight-key]")
-    ).filter((row) =>
-      activeItemHighlightKeys.includes(row.dataset.itemHighlightKey ?? "")
-    );
-    const hasVisibleHighlight = highlightedRows.some((row) => {
-      const rect = row.getBoundingClientRect();
-      return rect.bottom > 0 && rect.top < window.innerHeight;
+    const newestKey = activeItemHighlightKeys.at(-1);
+    const frame = window.requestAnimationFrame(() => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>("[data-item-highlight-key]"))
+        .find(element => element.dataset.itemHighlightKey === newestKey);
+      revealHighlight(listScrollRef.current, row);
     });
-    if (!hasVisibleHighlight && highlightedRows[0]) {
-      highlightedRows[0].scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }
     const timeout = window.setTimeout(
       () => clearItemHighlights(activeItemHighlightKeys),
       2000
     );
-    return () => window.clearTimeout(timeout);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timeout);
+    };
   }, [activeItemHighlightKeys, clearItemHighlights, hasHydrated]);
   const emptyState = items.length === 0;
   const readyItemsCount = useMemo(
@@ -510,7 +513,11 @@ export default function ShoppingListPage() {
       showToast(message, "info", {
         actionLabel: "Undo",
         onClick: () => {
-          addItems(undoIngredients, ownerId, { ignorePantry: true, restoreMeasurement: Boolean(part) });
+          addItems(
+            undoIngredients,
+            ownerId,
+            { ignorePantry: true, restoreMeasurement: Boolean(part) }
+          );
           if (removesRow) {
             if (part && item.crossedOffAt != null) setCrossedOff(storageKey, true, ownerId);
             restoreOwnerOrder(ownerId, storageKey);
@@ -537,17 +544,6 @@ export default function ShoppingListPage() {
     setIsConfirmingClear(false);
   }, []);
 
-  const handleStartQuickAdd = useCallback(() => {
-    setIsQuickAddActive(true);
-    setQuickAddError(null);
-  }, []);
-
-  const handleCancelQuickAdd = useCallback(() => {
-    setIsQuickAddActive(false);
-    setQuickAddDraft("");
-    setQuickAddError(null);
-  }, []);
-
   const handleConfirmClear = useCallback(() => {
     clearList(activeOwnerId ?? undefined);
     setIsConfirmingClear(false);
@@ -568,7 +564,7 @@ export default function ShoppingListPage() {
       event.preventDefault();
       const trimmed = quickAddDraft.trim();
       if (!trimmed) {
-        setQuickAddError("Enter an ingredient to add");
+        setQuickAddError("Enter an item to add");
         return;
       }
       if (!activeOwnerId) {
@@ -577,6 +573,7 @@ export default function ShoppingListPage() {
       }
       const result = addItems([{ value: trimmed }], activeOwnerId, {
         position: "start",
+        highlightAdded: true,
       });
       const notices = [
         result.restoredLabels.length
@@ -590,6 +587,7 @@ export default function ShoppingListPage() {
         showToast(`${notices.join(". ")}.`, "info");
       }
       setQuickAddDraft("");
+      quickAddInputRef.current?.focus({ preventScroll: true });
       setQuickAddError(null);
     },
     [activeOwnerId, addItems, quickAddDraft, showToast]
@@ -672,7 +670,8 @@ export default function ShoppingListPage() {
       const target = event.target;
       if (
         target instanceof Element &&
-        target.closest(INTERACTIVE_SWIPE_SELECTOR)
+        target.closest(INTERACTIVE_SWIPE_SELECTOR) &&
+        !target.closest("[data-item-label]")
       ) {
         return;
       }
@@ -764,18 +763,12 @@ export default function ShoppingListPage() {
     setHasHydrated(true);
   }, []);
 
-  useEffect(() => {
-    if (isQuickAddActive) {
-      quickAddInputRef.current?.focus();
-    }
-  }, [isQuickAddActive]);
-
   const heroStatusText = useMemo(() => {
     if (!hasHydrated) {
       return "Loading your list…";
     }
     if (emptyState) {
-      return "No ingredients queued yet.";
+      return "No items queued yet.";
     }
     return `${readyItemsCount} item${readyItemsCount === 1 ? "" : "s"} ready to shop.`;
   }, [emptyState, hasHydrated, readyItemsCount]);
@@ -845,7 +838,7 @@ export default function ShoppingListPage() {
       dragHandleProps: SortableRenderProps["dragHandleProps"] = null,
       isDragging = false
     ) => {
-      const cardClasses = `flex select-none items-center gap-3 has-[[data-expanded]]:items-start rounded-[28px] border px-4 py-3 text-sm shadow-sm transition-all duration-300 ease-out ${
+      const cardClasses = `flex select-none items-center gap-1 rounded-xl border px-1.5 py-1 sm:gap-2 sm:px-3 text-sm shadow-sm transition-all duration-300 ease-out ${
         isDragging
           ? "border-rose-200 bg-rose-50/90 opacity-80 ring-2 ring-rose-100"
           : isCrossed
@@ -905,7 +898,7 @@ export default function ShoppingListPage() {
               onClick={(event) =>
                 handleCrossToggle(item, !isCrossed, event.currentTarget)
               }
-              className={`flex h-10 w-10 items-center justify-center rounded-full border-2 text-lg font-semibold transition ${
+              className={`flex size-7 shrink-0 items-center justify-center rounded-full border-2 sm:size-9 text-lg font-semibold transition ${
                 isCrossed
                   ? "border-emerald-300 bg-emerald-50 text-emerald-600"
                   : "border-slate-300 bg-white text-slate-300 hover:border-emerald-300 hover:text-emerald-500"
@@ -913,33 +906,42 @@ export default function ShoppingListPage() {
             >
               <span className={isCrossed ? "opacity-100" : "opacity-0"}>✓</span>
             </button>
-            <div className="flex min-w-0 flex-1 flex-col gap-[6px]">
-              <p
-                className={`text-sm font-semibold ${
-                  isCrossed ? "text-slate-400 line-through" : "text-slate-900"
-                }`}
+            <div className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 sm:gap-2">
+              <CategoryPicker
+                item={item}
+                onChange={category => {
+                  void updateCategory(item, category).catch(() =>
+                    showToast("Could not save the category. Try again.", "error")
+                  );
+                }}
+              />
+              <button
+                type="button"
+                data-item-label
+                title={item.label}
+                aria-expanded={expandedLabel === layoutKey}
+                onClick={event => {
+                  const label = event.currentTarget;
+                  if (expandedLabel === layoutKey) setExpandedLabel(null);
+                  else if (label.scrollWidth > label.clientWidth) setExpandedLabel(layoutKey);
+                }}
+                className={`min-w-0 flex-1 text-left text-sm font-semibold ${expandedLabel === layoutKey ? "break-words" : "truncate"} ${isCrossed ? "text-slate-400 line-through" : "text-slate-900"}`}
               >
                 {item.label}
-              </p>
-              <div className="flex flex-wrap items-start gap-1.5">
-                {item.quantities.map((part) => (
-                  <QuantityPill
-                    key={part.group}
-                    item={item}
-                    part={part}
-                    highlighted={isQuantityHighlighted}
-                    onRemove={() => handleDeleteItem(item, part)}
-                    onSave={(value) => updateQuantity(item.storageKey, value, part.group, item.ownerId)}
-                  />
-                ))}
-              </div>
+              </button>
+              <QuantityRow
+                item={item}
+                highlighted={isQuantityHighlighted}
+                onRemove={part => handleDeleteItem(item, part)}
+                onSave={(value, group) => updateQuantity(item.storageKey, value, group, item.ownerId)}
+              />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center">
               {!isCrossed && resolvedHandleProps && (
                 <button
                   type="button"
                   aria-label={`Reorder ${item.label}`}
-                  className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                  className="h-10 w-6 sm:w-7 rounded-full text-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
                   {...resolvedHandleProps}
                 >
                   ⠿
@@ -948,7 +950,7 @@ export default function ShoppingListPage() {
               <button
                 type="button"
                 onClick={() => handleDeleteItem(item)}
-                className="rounded-full p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                className="h-10 w-6 sm:w-7 rounded-full text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
                 aria-label={`Delete ${item.label}`}
               >
                 ✕
@@ -995,11 +997,47 @@ export default function ShoppingListPage() {
     );
   };
 
+  const categorizedList = view.categorized ? groupShoppingItems(displayItems, view.order, itemOrder) : null;
+
+  function handleCategoryItemDrop({ active, over }: DragEndEvent) {
+    if (!categorizedList || !over || active.id === over.id) return;
+    for (const [category, entries] of categorizedList.groups) {
+      const keys = entries.map(item => item.storageKey);
+      if (keys.includes(String(active.id))) {
+        reorderCategoryItems(category, keys, String(active.id), String(over.id));
+        return;
+      }
+    }
+  }
+
   const listElements = (() => {
     const elements: ReactNode[] = [];
     let completedToggleInserted = false;
 
-    displayItems.forEach((item) => {
+    let remaining = displayItems;
+    if (categorizedList) {
+      const { groups, completed } = categorizedList;
+      for (const [category, items] of groups) {
+        if (!items.length) continue;
+        elements.push(
+          <li key={`category:${category}`} className="pt-2">
+            <CategoryHeading category={category} />
+          </li>
+        );
+        elements.push(
+          <SortableContext
+            key={`items:${category}`}
+            items={items.map(item => item.storageKey)}
+            strategy={verticalListSortingStrategy}
+          >
+            {items.map(renderListItem)}
+          </SortableContext>
+        );
+      }
+      remaining = completed;
+    }
+
+    remaining.forEach((item) => {
       const isCrossed = Boolean(item.crossedOffAt);
       if (isCrossed && hasCompletedItems && !completedToggleInserted) {
         completedToggleInserted = true;
@@ -1035,264 +1073,232 @@ export default function ShoppingListPage() {
   })();
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50 to-white px-4 py-8 text-slate-900 sm:py-12">
-      <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 sm:gap-8 lg:gap-10">
-        <AppNav />
-        <header className="rounded-3xl border border-white/60 bg-white/85 p-6 shadow-xl shadow-rose-100/60 backdrop-blur">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h1 className="text-3xl font-semibold text-slate-900">
-                Shopping list
-              </h1>
-              <p
-                className="mt-1 text-sm text-slate-500"
-                suppressHydrationWarning
-              >
-                {heroStatusText}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-3 sm:justify-end">
-              <Link
-                href="/"
-                className="inline-flex items-center justify-center rounded-2xl border border-slate-200 bg-white/70 px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm shadow-white/60 transition hover:border-slate-300"
-              >
-                Back to recipes
-              </Link>
-              <button
-                type="button"
-                onClick={handleRequestClear}
-                disabled={clearButtonDisabled}
-                className="inline-flex items-center justify-center rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-slate-900/25 transition disabled:cursor-not-allowed disabled:bg-slate-400"
-              >
-                {isSyncing ? "Syncing…" : "Clear list"}
-              </button>
-            </div>
-          </div>
-          {!isAuthenticated && (
-            <div className="mt-6 rounded-2xl border border-slate-200 bg-white/70 p-4 text-sm text-slate-600 shadow-inner shadow-white/60">
-              <p className="font-semibold text-slate-900">
-                You&rsquo;re browsing offline mode.
-              </p>
-              <p className="mt-1">
-                Sign in with Google to sync this list across every device and
-                keep your ingredients backed up.
-              </p>
-              <button
-                type="button"
-                onClick={() => void signIn("google")}
-                className="mt-4 inline-flex items-center justify-center rounded-2xl bg-rose-500 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-rose-200/70 transition hover:scale-[1.01]"
-              >
-                Sign in to sync
-              </button>
-            </div>
-          )}
-        </header>
-        <section className="rounded-3xl border border-white/70 bg-white/90 p-6 shadow-xl shadow-slate-200/70 backdrop-blur sm:p-8">
-          <div className="lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-8">
-            <div>
-              <div className="rounded-2xl border border-sky-100 bg-gradient-to-r from-white via-sky-50 to-white px-4 py-3 shadow-inner shadow-sky-100/60 sm:py-4">
-                {isQuickAddActive ? (
-                  <form onSubmit={handleQuickAddSubmit} className="space-y-3">
-                    <label className="block text-xs font-semibold uppercase tracking-[0.3em] text-slate-400">
-                      Quick add ingredient
-                      <input
-                        ref={quickAddInputRef}
-                        value={quickAddDraft}
-                        onChange={(event) =>
-                          handleQuickAddChange(event.target.value)
-                        }
-                        placeholder="e.g. 2 cups baby spinach"
-                        className="mt-2 w-full rounded-2xl border border-slate-200 bg-white/90 px-4 py-2 text-sm font-medium text-slate-900 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
-                      />
-                    </label>
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-                      <button
-                        type="button"
-                        onClick={handleCancelQuickAdd}
-                        className="inline-flex items-center justify-center rounded-2xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 transition hover:border-slate-300"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="inline-flex items-center justify-center rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-slate-900/25 transition disabled:cursor-not-allowed disabled:opacity-50"
-                        disabled={
-                          !quickAddDraft.trim() || !activeOwnerId || isSyncing
-                        }
-                      >
-                        Add item
-                      </button>
-                    </div>
-                    {/* <p className="text-[11px] uppercase tracking-[0.3em] text-slate-400">
-                      Type any ingredient you need and we&rsquo;ll keep it with the
-                      rest of your list.
-                    </p> */}
-                    {quickAddError && (
-                      <p className="text-xs font-semibold text-rose-600">
-                        {quickAddError}
-                      </p>
-                    )}
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleStartQuickAdd}
-                    className="w-full rounded-2xl border border-dashed border-sky-200 bg-white/70 px-4 py-3 text-sm font-semibold text-slate-600 shadow-sm transition hover:border-sky-300 hover:text-slate-900"
-                  >
-                    + Add ingredient
-                  </button>
-                )}
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50 to-white px-3 pb-6 text-slate-900 sm:px-4">
+      <main className="mx-auto flex w-full max-w-5xl flex-col gap-2 pt-2 sm:gap-3 sm:pt-4">
+        <div className="flex h-[calc(100dvh-1rem)] min-h-[22rem] flex-col gap-2 sm:gap-3">
+          <AppNav className="!p-3" />
+          <header id="shopping-list" className="scroll-mt-24 rounded-2xl border border-white/60 bg-white/85 px-3 py-2 shadow-sm backdrop-blur">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="text-lg font-semibold text-slate-900 sm:text-2xl">
+                  Shopping list
+                </h1>
+                <p
+                  className="text-xs text-slate-500 sm:text-sm"
+                  suppressHydrationWarning
+                >
+                  {heroStatusText}
+                </p>
               </div>
-              <div className="mt-4 sm:mt-6">
-                {showEmptyState ? (
-                  <div className="flex flex-col items-center gap-4 text-center text-slate-500">
-                    <div className="text-6xl">🥕</div>
-                    <p className="text-lg font-medium">No ingredients yet.</p>
-                    <p>
-                      Head back, pick a recipe, and we&rsquo;ll slot every
-                      ingredient here automatically.
-                    </p>
-                  </div>
-                ) : isSyncing && renderEmptyState ? (
-                  <div className="flex flex-col items-center gap-4 text-center text-slate-500">
-                    <div className="text-6xl animate-pulse">🛒</div>
-                    <p className="text-lg font-medium">Syncing your list…</p>
-                  </div>
-                ) : (
-                  <DndContext
-                    sensors={sensors}
-                    collisionDetection={closestCenter}
-                    onDragEnd={handleDragEnd}
-                  >
-                    <SortableContext
-                      items={sortableActiveKeys}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      <ul className="space-y-3">
-                        <AnimatePresence initial={false} mode="sync">
-                          {listElements}
-                        </AnimatePresence>
-                      </ul>
-                    </SortableContext>
-                  </DndContext>
-                )}
+              <div className="flex flex-wrap items-center gap-1 sm:gap-2">
+                <a href="#pantry" className="px-1 py-2 text-xs font-semibold text-slate-600 lg:hidden">
+                  Pantry
+                </a>
+                <Link
+                  href="/"
+                  className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white/70 px-2 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 sm:text-sm"
+                >
+                  <span className="max-sm:sr-only">Back to </span>Recipes
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleRequestClear}
+                  disabled={clearButtonDisabled}
+                  className="inline-flex items-center justify-center rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-slate-900/25 transition disabled:cursor-not-allowed disabled:bg-slate-400"
+                >
+                  {isSyncing ? "Syncing…" : "Clear list"}
+                </button>
               </div>
             </div>
-            <aside className="mt-10 rounded-3xl border border-white/70 bg-white/85 p-6 shadow-xl shadow-slate-200/70 backdrop-blur lg:mt-0">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-400">
-                    Pantry staples
-                  </p>
-                  <h2 className="mt-1 text-2xl font-semibold text-slate-900">
-                    Track what you already own
-                  </h2>
-                  <p className="mt-2 text-sm text-slate-500">
-                    Ingredients saved here stay off your shopping list when you
-                    import recipes.
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  {isAuthenticated ? (
-                    <button
-                      type="button"
-                      onClick={handleRefreshPantry}
-                      disabled={isPantrySyncing}
-                      className="inline-flex items-center rounded-2xl border border-slate-200 bg-white/70 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {isPantrySyncing ? "Refreshing…" : "Refresh"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => signIn()}
-                      className="inline-flex items-center rounded-2xl border border-slate-200 bg-white/70 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:text-slate-900"
-                    >
-                      Sign in
-                    </button>
-                  )}
-                </div>
-              </div>
-              {isAuthenticated ? (
-                <>
-                  {pantryItems.length ? (
-                    <ul className="mt-6 space-y-3">
-                      {pantryItems.map((item) => (
-                        <li
-                          key={item.id}
-                          className="flex flex-col gap-2 rounded-2xl border border-slate-100 bg-white/80 px-4 py-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div>
-                            <p className="text-sm font-semibold text-slate-900">
-                              {item.label}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handlePantryRemove(item.id, item.label)
-                            }
-                            disabled={removingPantryId === item.id}
-                            className="inline-flex items-center justify-center rounded-2xl border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 disabled:cursor-wait disabled:opacity-70"
-                          >
-                            {removingPantryId === item.id
-                              ? "Removing…"
-                              : "Remove"}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="mt-6 rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-sm text-slate-500">
-                      No pantry staples yet. Check off ingredients or add one
-                      below to start keeping your inventory in sync.
-                    </p>
-                  )}
-                  <form
-                    className="mt-6 flex flex-col gap-3 sm:flex-row"
-                    onSubmit={handlePantrySubmit}
-                  >
-                    <div className="flex-1">
-                      <label className="sr-only" htmlFor="pantry-add-input">
-                        Add pantry staple
-                      </label>
-                      <input
-                        id="pantry-add-input"
-                        type="text"
-                        value={pantryDraft}
-                        onChange={(event) => {
-                          setPantryDraft(event.target.value);
-                          if (pantryError) {
-                            setPantryError(null);
-                          }
-                        }}
-                        placeholder="E.g. Bell Peppers"
-                        className="w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-50"
-                      />
-                      {pantryError && (
-                        <p className="mt-1 text-xs font-semibold text-rose-600">
-                          {pantryError}
-                        </p>
-                      )}
-                    </div>
+          </header>
+          <section className="min-h-0 flex-1 rounded-3xl border border-white/70 bg-white/90 p-2 max-[359px]:px-1 shadow-xl shadow-slate-200/70 backdrop-blur sm:p-4">
+            <div className="grid h-full grid-rows-[100%] lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-8">
+              <div className="flex min-h-0 flex-col">
+                <form onSubmit={handleQuickAddSubmit}>
+                  <div className="flex gap-2">
+                    <input
+                      ref={quickAddInputRef}
+                      aria-label="New item"
+                      value={quickAddDraft}
+                      onChange={event => handleQuickAddChange(event.target.value)}
+                      placeholder="e.g. 2 cups baby spinach"
+                      enterKeyHint="done"
+                      className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 outline-none placeholder:text-sm focus:border-rose-400 focus:ring-2 focus:ring-rose-100"
+                    />
                     <button
                       type="submit"
-                      disabled={isPantrySaving}
-                      className="inline-flex items-center justify-center rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-200/70 transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={!quickAddDraft.trim() || !activeOwnerId || isSyncing}
+                      className="shrink-0 rounded-2xl bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
                     >
-                      {isPantrySaving ? "Saving…" : "Save staple"}
+                      Add item
                     </button>
-                  </form>
-                </>
-              ) : (
-                <p className="mt-6 rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-sm text-slate-500">
-                  Sign in to keep a pantry inventory so recipes automatically
-                  skip your staples.
-                </p>
-              )}
-            </aside>
-          </div>
-        </section>
+                  </div>
+                  {quickAddError && (
+                    <p role="alert" className="mt-2 text-xs font-semibold text-rose-600">
+                      {quickAddError}
+                    </p>
+                  )}
+                </form>
+                <div className="mt-2 flex min-h-0 flex-1 flex-col">
+                  {showEmptyState ? (
+                    <div className="flex flex-col items-center gap-4 overflow-y-auto text-center text-slate-500">
+                      <div className="text-6xl">🥕</div>
+                      <p className="text-lg font-medium">No items yet.</p>
+                      <p>
+                        Add an item above or send items from a recipe.
+                      </p>
+                    </div>
+                  ) : isSyncing && renderEmptyState ? (
+                    <div className="flex flex-col items-center gap-4 overflow-y-auto text-center text-slate-500">
+                      <div className="text-6xl animate-pulse">🛒</div>
+                      <p className="text-lg font-medium">Syncing your list…</p>
+                    </div>
+                  ) : (
+                    <>
+                      <ShoppingSortControls {...view} sensors={sensors} />
+                      {!view.editing && (
+                        <DndContext
+                          sensors={sensors}
+                          collisionDetection={closestCenter}
+                          onDragEnd={categorizedList ? handleCategoryItemDrop : handleDragEnd}
+                        >
+                          <SortableContext
+                            items={categorizedList ? [] : sortableActiveKeys}
+                            strategy={verticalListSortingStrategy}
+                          >
+                            <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-2">
+                              <ul className="space-y-1.5">
+                                <AnimatePresence key={view.categorized ? "categories" : "custom"} initial={false} mode="sync">
+                                  {listElements}
+                                </AnimatePresence>
+                              </ul>
+                            </div>
+                          </SortableContext>
+                        </DndContext>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+              <aside id="pantry" className="mt-4 rounded-3xl border border-white/70 bg-white/85 p-6 shadow-xl shadow-slate-200/70 backdrop-blur lg:mt-0 lg:overflow-y-auto">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <a href="#shopping-list" className="mb-3 block text-sm font-semibold text-sky-800 lg:hidden">
+                      Back to shopping list
+                    </a>
+                    <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-400">
+                      Pantry staples
+                    </p>
+                    <h2 className="mt-1 text-2xl font-semibold text-slate-900">
+                      Track what you already own
+                    </h2>
+                    <p className="mt-2 text-sm text-slate-500">
+                      Items saved here stay off your shopping list when you
+                      import recipes.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {isAuthenticated ? (
+                      <button
+                        type="button"
+                        onClick={handleRefreshPantry}
+                        disabled={isPantrySyncing}
+                        className="inline-flex items-center rounded-2xl border border-slate-200 bg-white/70 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isPantrySyncing ? "Refreshing…" : "Refresh"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => signIn()}
+                        className="inline-flex items-center rounded-2xl border border-slate-200 bg-white/70 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:text-slate-900"
+                      >
+                        Sign in
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {isAuthenticated ? (
+                  <>
+                    {pantryItems.length ? (
+                      <ul className="mt-6 space-y-3">
+                        {pantryItems.map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex flex-col gap-2 rounded-2xl border border-slate-100 bg-white/80 px-4 py-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div>
+                              <p className="text-sm font-semibold text-slate-900">
+                                {item.label}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handlePantryRemove(item.id, item.label)
+                              }
+                              disabled={removingPantryId === item.id}
+                              className="inline-flex items-center justify-center rounded-2xl border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 disabled:cursor-wait disabled:opacity-70"
+                            >
+                              {removingPantryId === item.id
+                                ? "Removing…"
+                                : "Remove"}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-6 rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-sm text-slate-500">
+                        No pantry staples yet. Check off items or add one
+                        below to start keeping your inventory in sync.
+                      </p>
+                    )}
+                    <form
+                      className="mt-6 flex flex-col gap-3 sm:flex-row"
+                      onSubmit={handlePantrySubmit}
+                    >
+                      <div className="flex-1">
+                        <label className="sr-only" htmlFor="pantry-add-input">
+                          Add pantry staple
+                        </label>
+                        <input
+                          id="pantry-add-input"
+                          type="text"
+                          value={pantryDraft}
+                          onChange={(event) => {
+                            setPantryDraft(event.target.value);
+                            if (pantryError) {
+                              setPantryError(null);
+                            }
+                          }}
+                          placeholder="E.g. Bell Peppers"
+                          className="w-full rounded-2xl border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-50"
+                        />
+                        {pantryError && (
+                          <p className="mt-1 text-xs font-semibold text-rose-600">
+                            {pantryError}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isPantrySaving}
+                        className="inline-flex items-center justify-center rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-200/70 transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isPantrySaving ? "Saving…" : "Save staple"}
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <p className="mt-6 rounded-2xl border border-dashed border-slate-200 bg-white/70 px-4 py-5 text-sm text-slate-500">
+                    Sign in to sync your list and keep a pantry inventory so recipes automatically
+                    skip your staples.
+                  </p>
+                )}
+              </aside>
+            </div>
+          </section>
+        </div>
         {isConfirmingClear && (
           <div className="fixed inset-0 z-60 flex items-center justify-center px-4 py-6">
             <button
@@ -1306,7 +1312,7 @@ export default function ShoppingListPage() {
                 Clear list
               </p>
               <p className="mt-2 text-lg font-semibold text-slate-900">
-                Remove every ingredient?
+                Remove every item?
               </p>
               <p className="mt-1 text-sm text-slate-500">
                 This action removes all items from the active shopping list.
