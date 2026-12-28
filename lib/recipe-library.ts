@@ -1,11 +1,11 @@
 export const RECIPE_SORT_OPTIONS = [
-  ["default", "Custom order"],
-  ["title-asc", "Alphabetical A–Z"],
-  ["title-desc", "Alphabetical Z–A"],
-  ["newest", "Newest added"],
-  ["oldest", "Oldest added"],
-  ["updated", "Recently updated"],
-  ["favorites-first", "Favorites first"],
+  ["default", "Custom order", "Custom"],
+  ["title-asc", "Alphabetical A–Z", "A-Z"],
+  ["title-desc", "Alphabetical Z–A", "Z-A"],
+  ["newest", "Newest added", "Newest"],
+  ["oldest", "Oldest added", "Oldest"],
+  ["updated", "Recently updated", "Updated"],
+  ["favorites-first", "Favorites first", "Favorites"],
 ] as const;
 export type RecipeSortMode = (typeof RECIPE_SORT_OPTIONS)[number][0];
 
