@@ -138,6 +138,7 @@ export function AppNav({ className = "" }: AppNavProps) {
         href: "/shopping-list",
         show: true,
       },
+      { label: "Pantry", href: "/pantry", show: true },
       { label: "Admin whitelist", href: "/whitelist", show: isAdmin },
     ].filter((item) => item.show);
   }, [hasLoadedStoredSelection, isAdmin, totalItems]);
@@ -361,7 +362,7 @@ export function AppNav({ className = "" }: AppNavProps) {
         className={`relative ${navZClass} rounded-3xl border border-white/60 bg-white/90 p-5 shadow-xl shadow-rose-100/50 backdrop-blur ${className}`}
       >
         <nav className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <div className="flex flex-nowrap items-center gap-4">
+          <div className="flex min-w-0 max-w-full items-center gap-2 [overflow-wrap:anywhere] max-md:flex-1 sm:gap-4">
             <div className="flex flex-col leading-tight">
               <p className="text-[11px] font-semibold uppercase tracking-[0.35em] text-rose-500">
                 Recipe Organizer
@@ -374,13 +375,13 @@ export function AppNav({ className = "" }: AppNavProps) {
               </span>
             </div>
             {canShowListControls && (
-              <div className="relative" data-list-menu-root="true">
+              <div className="relative min-w-0" data-list-menu-root="true">
                 <button
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={isListMenuOpen}
                   onClick={() => setIsListMenuOpen((current) => !current)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-left font-semibold text-slate-700 shadow-inner shadow-white/60 transition hover:border-slate-300"
+                  className="inline-flex max-w-full items-center gap-2 rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-left font-semibold text-slate-700 shadow-inner shadow-white/60 transition hover:border-slate-300"
                 >
                   <span className="flex flex-col leading-tight">
                     <span className="text-[9px] font-semibold uppercase tracking-[0.35em] text-slate-400">
@@ -409,8 +410,8 @@ export function AppNav({ className = "" }: AppNavProps) {
               </div>
             )}
           </div>
-          <div className="flex flex-1 flex-wrap items-center justify-end gap-3">
-            <div className="hidden items-center gap-6 md:flex">
+          <div className="flex flex-wrap items-center justify-end gap-3 md:flex-1">
+            <div className="hidden flex-wrap items-center gap-5 md:flex">
               {navLinks.map((item) => {
                 const active = isRouteActive(item.href);
                 return (
@@ -467,32 +468,35 @@ export function AppNav({ className = "" }: AppNavProps) {
               </span>
             </button>
           </div>
+          <div className="flex w-full items-stretch rounded-2xl bg-slate-100 p-1 md:hidden">
+            {navLinks.filter((item) => item.href !== "/whitelist").map((item) => {
+              const active = isRouteActive(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-11 flex-auto items-center justify-center rounded-xl px-1 text-center text-xs font-semibold sm:text-sm ${
+                    active ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </div>
         </nav>
         {isNavMenuOpen && (
           <div
             id="nav-quick-actions"
             className="mt-3 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white/95 p-4 text-sm text-slate-700 md:hidden"
           >
-            <div className="flex flex-col gap-2">
-              {navLinks.map((item) => {
-                const active = isRouteActive(item.href);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setIsNavMenuOpen(false)}
-                    className={`text-base font-semibold transition ${
-                      active
-                        ? "text-slate-900"
-                        : "text-slate-500 hover:text-slate-900"
-                    }`}
-                    aria-current={active ? "page" : undefined}
-                  >
-                    {item.label}
-                  </Link>
-                );
-              })}
-            </div>
+            {isAdmin && (
+              <Link href="/whitelist" onClick={() => setIsNavMenuOpen(false)}
+                className="text-base font-semibold text-slate-700">
+                Admin whitelist
+              </Link>
+            )}
             <p className="text-xs text-slate-500">
               {isAuthenticated
                 ? "Recipes and lists back up automatically across your devices."
