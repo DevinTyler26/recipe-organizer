@@ -80,6 +80,8 @@ model Recipe {
   updatedById String
   title       String
   summary     String?
+  sourceUrl   String?
+  sources     Json?
   ingredients String[]
   tags        String[] @default([])
   isFavorite  Boolean  @default(false)

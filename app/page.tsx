@@ -16,6 +16,8 @@ import { useShoppingList } from "@/components/shopping-list-context";
 import { useCollaborationUI } from "@/components/collaboration-ui-context";
 import { RecipeIngredients } from "@/components/recipe-ingredients";
 import { RecipeDirections } from "@/components/recipe-directions";
+import { RecipeSourceFields, RecipeSourceLinks } from "@/components/recipe-source";
+import { parseSources, sourceUrlError, type RecipeSource } from "@/lib/recipe-source";
 import { AppNav } from "@/components/app-nav";
 import { useToast } from "@/components/toast-provider";
 import { displayAmount, parseIngredient, type IncomingIngredient } from "@/lib/shopping-list";
@@ -36,6 +38,7 @@ type Recipe = {
   id: string;
   title: string;
   summary: string | null;
+  sources: RecipeSource[];
   ingredients: string[];
   tags: string[];
   isFavorite: boolean;
@@ -51,6 +54,8 @@ type StoredRecipe = {
   id: string;
   title: string;
   summary?: string | null;
+  sourceUrl?: string | null;
+  sources?: unknown;
   ingredients: string[];
   tags?: string[];
   isFavorite?: boolean;
@@ -82,6 +87,7 @@ const RECIPE_REFRESH_INTERVAL_MS = 12_000;
 
 const starterRecipes: Recipe[] = [
   {
+    sources: [],
     id: "starter-citrus-soba",
     title: "Citrus herb soba bowl",
     summary:
@@ -105,6 +111,7 @@ const starterRecipes: Recipe[] = [
     updatedById: null,
   },
   {
+    sources: [],
     id: "starter-sheet-pan-gnocchi",
     title: "Sheet-pan market gnocchi",
     summary:
@@ -127,6 +134,7 @@ const starterRecipes: Recipe[] = [
     updatedById: null,
   },
   {
+    sources: [],
     id: "starter-midnight-brownies",
     title: "Midnight espresso brownies",
     summary: "Fudgy squares with instant espresso and flaky salt.",
@@ -157,6 +165,7 @@ const PENDING_RECIPE_ORDER_KEY = "recipe-library-pending-order";
 type RecipeDraftPayload = {
   title: string;
   summary: string | null;
+  sources: RecipeSource[];
   ingredients: string[];
   tags: string[];
   shareWithOwnerId?: string | null;
@@ -166,6 +175,7 @@ type RecipeUpdatePayload = {
   id: string;
   title: string;
   summary: string | null;
+  sources: RecipeSource[];
   ingredients: string[];
   tags: string[];
 };
@@ -203,6 +213,7 @@ const generateRecipeId = () => {
 const emptyForm = {
   title: "",
   summary: "",
+  sources: [{ url: "", label: "" }],
   ingredients: "",
   originalIngredients: [] as string[],
   splitNextPaste: false,
@@ -213,6 +224,7 @@ const recipeToForm = (recipe: Recipe) => ({
   ...emptyForm,
   title: recipe.title,
   summary: recipe.summary ?? "",
+  sources: recipe.sources.length ? recipe.sources : emptyForm.sources,
   ingredients: recipe.ingredients.join("\n"),
   originalIngredients: recipe.ingredients,
   tags: recipe.tags.join(", "),
@@ -277,6 +289,7 @@ const normalizeRecipe = (recipe: StoredRecipe): Recipe => {
   return {
     id: recipe.id,
     title: recipe.title,
+    sources: parseSources(recipe.sources ?? undefined, recipe.sourceUrl) ?? [],
     summary:
       typeof recipe.summary === "string"
         ? recipe.summary
@@ -1054,7 +1067,14 @@ export default function HomePage() {
       return;
     }
 
+    const sources = parseSources(form.sources);
+    if (!sources) {
+      showToast(sourceUrlError, "error");
+      return;
+    }
+
     const payload = {
+      sources,
       title: trimmedTitle,
       summary: form.summary.trim() || null,
       ingredients,
@@ -1105,10 +1125,7 @@ export default function HomePage() {
           const updatedRecipe: Recipe = {
             ...currentRecipe,
             createdAt: currentRecipe.createdAt ?? currentRecipe.updatedAt,
-            title: trimmedTitle,
-            summary: payload.summary,
-            ingredients,
-            tags,
+            ...payload,
             updatedAt: new Date().toISOString(),
             updatedBy: offlineOwner,
             updatedById: offlineOwner?.id ?? currentRecipe.updatedById ?? null,
@@ -1132,10 +1149,7 @@ export default function HomePage() {
                 ...existingEntry,
                 payload: {
                   ...existingEntry.payload,
-                  title: payload.title,
-                  summary: payload.summary,
-                  ingredients,
-                  tags,
+                  ...payload,
                 },
               };
             }
@@ -1149,10 +1163,7 @@ export default function HomePage() {
             );
             const offlineUpdatePayload: RecipeUpdatePayload = {
               id: recipeIdBeingEdited,
-              title: payload.title,
-              summary: payload.summary,
-              ingredients,
-              tags,
+              ...payload,
             };
             nextQueue = [
               ...sanitizedQueue,
@@ -1219,10 +1230,7 @@ export default function HomePage() {
         ...currentRecipe,
         createdAt: currentRecipe.createdAt ?? currentRecipe.updatedAt,
         updatedAt: new Date().toISOString(),
-        title: trimmedTitle,
-        summary: payload.summary,
-        ingredients,
-        tags,
+        ...payload,
       };
       setRecipes((current) =>
         current.map((existing) =>
@@ -1242,10 +1250,7 @@ export default function HomePage() {
           : 0;
       const newRecipe: Recipe = {
         id: generateRecipeId(),
-        title: trimmedTitle,
-        summary: payload.summary,
-        ingredients,
-        tags,
+        ...payload,
         isFavorite: false,
         order: nextLocalOrder,
         owner: null,
@@ -1276,10 +1281,7 @@ export default function HomePage() {
         : null;
       const offlineRecipe: Recipe = {
         id: tempId,
-        title: trimmedTitle,
-        summary: payload.summary,
-        ingredients,
-        tags,
+        ...payload,
         isFavorite: false,
         order: nextLocalOrder,
         owner: offlineOwner,
@@ -2099,7 +2101,7 @@ export default function HomePage() {
               </button>
             </div>
             <div className="mt-1 grid gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-4">
-              <label className="block text-sm font-medium text-slate-700">
+              <label className="block text-sm font-medium text-slate-700 sm:col-span-2">
                 Recipe title <span aria-hidden="true" className="text-red-600">*</span>
                 <input
                   ref={recipeTitleInputRef}
@@ -2128,6 +2130,10 @@ export default function HomePage() {
                   placeholder="Weeknight, Vegetarian, Meal prep"
                 />
               </label>
+              <RecipeSourceFields
+                value={form.sources}
+                onChange={(sources) => setForm((prev) => ({ ...prev, sources }))}
+              />
               <label className="block text-sm font-medium text-slate-700">
                 Directions &amp; notes (optional)
                 <textarea
@@ -2138,65 +2144,67 @@ export default function HomePage() {
                       summary: event.target.value,
                     }))
                   }
-                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100 h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-[clamp(14rem,calc(100dvh-21.5rem),38rem)]"
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition focus:border-amber-400 focus:ring-4 focus:ring-amber-100 h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-[clamp(14rem,calc(100dvh-28.5rem),38rem)]"
                   rows={5}
                   placeholder="Add cooking steps, times and temperatures…"
                 />
               </label>
-              <label className="block text-sm font-medium text-slate-700 sm:flex sm:flex-col">
-                <span>Ingredients list <span aria-hidden="true" className="text-red-600">*</span></span>
-                <span className={`block text-xs font-normal ${missingIngredients ? "text-red-700" : "text-slate-500"}`}>
-                  {missingIngredients ? "Add at least one ingredient." : "One per line. End section headings with a colon."}
-                </span>
-                <textarea
-                  ref={ingredientsInputRef}
-                  aria-required="true"
-                  aria-invalid={missingIngredients}
-                  value={form.ingredients}
-                  onPaste={(event) => {
-                    if (!form.splitNextPaste) return;
-                    const paste = event.clipboardData.getData("text/plain");
-                    if (!paste) return;
-                    event.preventDefault();
-                    const field = event.currentTarget;
-                    field.setRangeText(
-                      splitCommaPaste(paste),
-                      field.selectionStart,
-                      field.selectionEnd,
-                      "end"
-                    );
-                    const ingredients = field.value;
-                    setForm((prev) => ({
-                      ...prev,
-                      ingredients,
-                      splitNextPaste: false,
-                    }));
-                  }}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      ingredients: event.target.value,
-                    }))
-                  }
-                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-auto sm:flex-1 focus:border-rose-400 focus:ring-4 focus:ring-rose-100 aria-invalid:border-red-500 aria-invalid:focus:border-red-500 aria-invalid:bg-red-50 aria-invalid:focus:ring-red-100"
-                  rows={6}
-                  placeholder={
-                    "2 limes\nSalt\n4 ears corn\n2 tablespoons unsalted butter\n1 tablespoon olive oil\n1 medium white onion\n2 cloves garlic\n3 tablespoons chopped epazote\n1/2 cup crumbled cotija cheese\n1/4 teaspoon chili powder\n12 small (6-inch) soft corn tortillas"
-                  }
-                />
-              </label>
-              <label className="flex items-center gap-2 text-sm text-slate-600 sm:col-start-2">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 shrink-0 accent-slate-900"
-                  checked={form.splitNextPaste}
-                  onChange={(event) => {
-                    const splitNextPaste = event.currentTarget.checked;
-                    setForm((prev) => ({ ...prev, splitNextPaste }));
-                  }}
-                />
-                Separate items at commas
-              </label>
+              <div className="sm:flex sm:flex-col">
+                <label className="block text-sm font-medium text-slate-700 sm:flex sm:flex-1 sm:flex-col">
+                  <span>Ingredients list <span aria-hidden="true" className="text-red-600">*</span></span>
+                  <span className={`block text-xs font-normal ${missingIngredients ? "text-red-700" : "text-slate-500"}`}>
+                    {missingIngredients ? "Add at least one ingredient." : "One per line. End section headings with a colon."}
+                  </span>
+                  <textarea
+                    ref={ingredientsInputRef}
+                    aria-required="true"
+                    aria-invalid={missingIngredients}
+                    value={form.ingredients}
+                    onPaste={(event) => {
+                      if (!form.splitNextPaste) return;
+                      const paste = event.clipboardData.getData("text/plain");
+                      if (!paste) return;
+                      event.preventDefault();
+                      const field = event.currentTarget;
+                      field.setRangeText(
+                        splitCommaPaste(paste),
+                        field.selectionStart,
+                        field.selectionEnd,
+                        "end"
+                      );
+                      const ingredients = field.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        ingredients,
+                        splitNextPaste: false,
+                      }));
+                    }}
+                    onChange={(event) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        ingredients: event.target.value,
+                      }))
+                    }
+                    className="mt-1 block w-full rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-base text-slate-900 outline-none transition h-[clamp(7rem,calc(50dvh-14rem),18rem)] sm:h-auto sm:flex-1 focus:border-rose-400 focus:ring-4 focus:ring-rose-100 aria-invalid:border-red-500 aria-invalid:focus:border-red-500 aria-invalid:bg-red-50 aria-invalid:focus:ring-red-100"
+                    rows={6}
+                    placeholder={
+                      "2 limes\nSalt\n4 ears corn\n2 tablespoons unsalted butter\n1 tablespoon olive oil\n1 medium white onion\n2 cloves garlic\n3 tablespoons chopped epazote\n1/2 cup crumbled cotija cheese\n1/4 teaspoon chili powder\n12 small (6-inch) soft corn tortillas"
+                    }
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-sm text-slate-600 mt-2">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0 accent-slate-900"
+                    checked={form.splitNextPaste}
+                    onChange={(event) => {
+                      const splitNextPaste = event.currentTarget.checked;
+                      setForm((prev) => ({ ...prev, splitNextPaste }));
+                    }}
+                  />
+                  Separate items at commas
+                </label>
+              </div>
               {showShareCollaboratorToggle && (
                 <label className="flex items-start gap-3 rounded-2xl sm:col-span-2 border border-slate-200 bg-white/70 px-4 py-3 text-sm text-slate-700 shadow-inner shadow-white/70">
                   <input
@@ -2668,6 +2676,7 @@ export default function HomePage() {
                             )}
                           </div>
                           {recipe.summary && <RecipeDirections key={recipe.summary} text={recipe.summary} />}
+                          <RecipeSourceLinks sources={recipe.sources} title={recipe.title} />
                           {recipe.tags.length > 0 && (
                             <div className="mt-2 flex flex-wrap items-center gap-2 pb-1">
                               {recipe.tags.map((tag, index) => (

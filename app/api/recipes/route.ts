@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { CollaborationResourceType, Prisma } from "@prisma/client";
+import { parseSources, sourceUrlError } from "@/lib/recipe-source";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import {
@@ -79,6 +80,8 @@ export async function POST(request: Request) {
   const {
     title,
     summary,
+    sourceUrl,
+    sources,
     ingredients,
     tags,
     shareWithOwnerId,
@@ -86,6 +89,8 @@ export async function POST(request: Request) {
   } = (payload ?? {}) as {
     title?: unknown;
     summary?: unknown;
+    sourceUrl?: unknown;
+    sources?: unknown;
     ingredients?: unknown;
     tags?: unknown;
     shareWithOwnerId?: unknown;
@@ -101,6 +106,11 @@ export async function POST(request: Request) {
       { error: "Ingredients must be an array of strings" },
       { status: 400 }
     );
+  }
+
+  const parsedSources = parseSources(sources, sourceUrl);
+  if (!parsedSources) {
+    return NextResponse.json({ error: sourceUrlError }, { status: 400 });
   }
 
   let normalizedTags: string[] = [];
@@ -197,6 +207,8 @@ export async function POST(request: Request) {
         createdById: user.id,
         updatedById: user.id,
         title: title.trim(),
+        sources: parsedSources,
+        sourceUrl: parsedSources[0]?.url ?? null,
         summary:
           typeof summary === "string" && summary.trim().length
             ? summary.trim()
@@ -260,10 +272,12 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const { id, title, summary, ingredients, tags } = (payload ?? {}) as {
+  const { id, title, summary, sourceUrl, sources, ingredients, tags } = (payload ?? {}) as {
     id?: unknown;
     title?: unknown;
     summary?: unknown;
+    sourceUrl?: unknown;
+    sources?: unknown;
     ingredients?: unknown;
     tags?: unknown;
   };
@@ -279,6 +293,11 @@ export async function PUT(request: Request) {
       { error: "Ingredients must be an array of strings" },
       { status: 400 }
     );
+  }
+
+  const parsedSources = parseSources(sources, sourceUrl);
+  if (!parsedSources) {
+    return NextResponse.json({ error: sourceUrlError }, { status: 400 });
   }
 
   let normalizedTags: string[] = [];
@@ -304,6 +323,10 @@ export async function PUT(request: Request) {
       where: { id: recipe.id },
       data: {
         title: title.trim(),
+        ...((sources !== undefined || sourceUrl !== undefined) && {
+          sources: parsedSources,
+          sourceUrl: parsedSources[0]?.url ?? null,
+        }),
         summary:
           typeof summary === "string" && summary.trim().length
             ? summary.trim()
