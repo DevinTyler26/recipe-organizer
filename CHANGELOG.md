@@ -1,3 +1,7 @@
+## 1.10.0 (2026-12-29)
+
+* feat: give Pantry its own tab and fix mobile footer overlap (#43) ([690d26f](https://github.com/DevinTyler26/recipe-organizer/commit/690d26f)), closes [#43](https://github.com/DevinTyler26/recipe-organizer/issues/43)
+
 ## 1.9.0 (2026-12-29)
 
 * feat: support multiple named recipe source links with automatic HTTPS (#42) ([17d754a](https://github.com/DevinTyler26/recipe-organizer/commit/17d754a)), closes [#42](https://github.com/DevinTyler26/recipe-organizer/issues/42)
