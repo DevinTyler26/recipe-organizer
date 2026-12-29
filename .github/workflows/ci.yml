@@ -73,4 +73,5 @@ jobs:
           trap 'kill "$server"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "$NEXTAUTH_URL/shopping-list"
           node tests/recipe-layout.mjs "$NEXTAUTH_URL"
+          node tests/pantry-layout.mjs "$NEXTAUTH_URL"
           node tests/shopping-list-collaboration.mjs
